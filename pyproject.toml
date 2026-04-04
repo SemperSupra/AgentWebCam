@@ -1,0 +1,27 @@
+[project]
+name = "agentwebcam"
+version = "0.1.0"
+description = "A command line app that gemini and codex can use to record video and take pictures from a webcam for automated analysis."
+readme = "README.md"
+requires-python = ">=3.9"
+dependencies = [
+    "opencv-python-headless",
+    "click",
+    "numpy",
+    "sounddevice",
+    "soundfile",
+    "moviepy",
+]
+
+[project.optional-dependencies]
+test = [
+    "pytest",
+    "pytest-mock",
+]
+
+[project.scripts]
+agentwebcam = "agentwebcam.cli:cli"
+
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
