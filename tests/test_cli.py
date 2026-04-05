@@ -80,3 +80,10 @@ def test_cli_presets(mocker):
     res = runner.invoke(cli, ["preset", "apply", "night"])
     assert res.exit_code == 0
     assert "Applied preset 'night'" in res.output
+
+def test_cli_gui(mocker):
+    mock_launch = mocker.patch("agentwebcam.gui.launch_gui")
+    runner = CliRunner()
+    result = runner.invoke(cli, ["gui"])
+    assert result.exit_code == 0
+    mock_launch.assert_called_once()

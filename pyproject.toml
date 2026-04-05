@@ -5,12 +5,14 @@ description = "A command line app that gemini and codex can use to record video 
 readme = "README.md"
 requires-python = ">=3.9"
 dependencies = [
-    "opencv-python-headless",
+    "opencv-python",
     "click",
     "numpy",
     "sounddevice",
     "soundfile",
     "moviepy",
+    "PySide6",
+    "pygrabber",
 ]
 
 [project.optional-dependencies]

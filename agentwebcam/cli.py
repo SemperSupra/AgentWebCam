@@ -1,16 +1,41 @@
 import click
 import sys
+import datetime
+import json
 from pathlib import Path
 from .webcam import (
     list_available_cameras, list_available_microphones, capture_image, 
     record_video, generate_filename, sanitize_filename, capture_timelapse, 
-    set_camera_property, autotune_camera, PresetManager
+    set_camera_property, autotune_camera, PresetManager, get_camera_capabilities,
+    capture_image_base64, set_ptz
 )
 
 @click.group()
 def cli():
     """CLI tool for AI agents to interact with webcams."""
     pass
+
+@cli.command()
+@click.option('--camera', default=0, help='Camera index to check.')
+@click.option('--json-output', is_flag=True, help='Output as JSON.')
+def capabilities(camera, json_output):
+    """List supported resolutions and hardware features of a camera."""
+    try:
+        caps = get_camera_capabilities(camera)
+        if json_output:
+            click.echo(json.dumps(caps, indent=4))
+        else:
+            click.echo(f"Capabilities for Camera {camera}:")
+            click.echo("  Resolutions:")
+            for w, h in caps["resolutions"]:
+                click.echo(f"    - {w}x{h}")
+            click.echo("  Hardware Features:")
+            for feature, supported in caps["features"].items():
+                status = "Supported" if supported else "Not supported"
+                click.echo(f"    - {feature.capitalize()}: {status}")
+    except Exception as e:
+        click.echo(f"Error: {str(e)}", err=True)
+        sys.exit(1)
 
 @cli.command()
 @click.option('--limit', default=10, help='Maximum number of indices to check.')
@@ -47,9 +72,20 @@ def get_final_output_path(output, prefix, extension):
 @click.option('--camera', default=0, help='Camera index to use.')
 @click.option('--output', default=None, help='Path to save the image.')
 @click.option('--prefix', default='snap', help='Prefix for the auto-generated filename.')
-def snap(camera, output, prefix):
+@click.option('--agent', is_flag=True, help='Direct output for AI agents (Base64 JSON).')
+def snap(camera, output, prefix, agent):
     """Capture a single image from the webcam."""
     try:
+        if agent:
+            b64_data = capture_image_base64(camera)
+            click.echo(json.dumps({
+                "camera": camera,
+                "timestamp": datetime.datetime.now().isoformat(),
+                "format": "jpg",
+                "data": b64_data
+            }))
+            return
+
         final_output = get_final_output_path(output, prefix, "jpg")
         capture_image(camera, final_output)
         click.echo(f"Captured image from camera {camera} to {final_output}")
@@ -71,8 +107,9 @@ def snap(camera, output, prefix):
 @click.option('--overlay/--no-overlay', default=True, help='Enable/disable visual time/event overlays.')
 @click.option('--motion/--no-motion', default=False, help='Only record frames when motion is detected.')
 @click.option('--motion-threshold', default=25, type=int, help='Sensitivity for motion detection (1-100).')
+@click.option('--motion-metadata', is_flag=True, help='Save motion region metadata to a JSON file.')
 @click.option('--events-file', default=None, type=click.Path(exists=True), help='JSON file containing pre-defined events.')
-def record(camera, output, prefix, duration, width, height, fps, audio, mic, subtitles, overlay, motion, motion_threshold, events_file):
+def record(camera, output, prefix, duration, width, height, fps, audio, mic, subtitles, overlay, motion, motion_threshold, motion_metadata, events_file):
     """Record video from the webcam for a specified duration."""
     try:
         final_output = get_final_output_path(output, prefix, "mp4")
@@ -80,8 +117,23 @@ def record(camera, output, prefix, duration, width, height, fps, audio, mic, sub
                      fps=fps, resolution=(width, height), 
                      audio=audio, mic_index=mic, 
                      subtitles=subtitles, events_file=events_file,
-                     overlay=overlay, motion=motion, motion_threshold=motion_threshold)
+                     overlay=overlay, motion=motion, motion_threshold=motion_threshold,
+                     motion_metadata=motion_metadata)
         click.echo(f"Recorded video from camera {camera} for {duration} seconds to {final_output}")
+    except Exception as e:
+        click.echo(f"Error: {str(e)}", err=True)
+        sys.exit(1)
+
+@cli.command()
+@click.option('--camera', default=0, help='Camera index to use.')
+@click.option('--pan', type=float, help='Pan value.')
+@click.option('--tilt', type=float, help='Tilt value.')
+@click.option('--zoom', type=float, help='Zoom value.')
+def ptz(camera, pan, tilt, zoom):
+    """Set Pan, Tilt, and Zoom properties of a camera."""
+    try:
+        results = set_ptz(camera, pan, tilt, zoom)
+        click.echo(f"PTZ adjustment results: {results}")
     except Exception as e:
         click.echo(f"Error: {str(e)}", err=True)
         sys.exit(1)
@@ -138,10 +190,16 @@ def preset():
 @click.argument("name")
 @click.option('--camera', default=0, help='Camera index to save from.')
 def preset_save(name, camera):
-    """Save current camera settings to a named preset."""
+    """Save current camera settings to a named preset for the device."""
     try:
-        settings = PresetManager.save_current_as_preset(camera, name)
-        click.echo(f"Saved preset '{name}': {settings}")
+        cameras = list_available_cameras()
+        device_name = "Unknown"
+        for idx, cam_name in cameras:
+            if idx == camera:
+                device_name = cam_name
+                break
+        settings = PresetManager.save_current_as_preset(camera, device_name, name)
+        click.echo(f"Saved preset '{name}' for device '{device_name}': {settings}")
     except Exception as e:
         click.echo(f"Error: {str(e)}", err=True)
         sys.exit(1)
@@ -152,8 +210,14 @@ def preset_save(name, camera):
 def preset_apply(name, camera):
     """Apply a named preset to the camera."""
     try:
-        applied = PresetManager.apply_preset(camera, name)
-        click.echo(f"Applied preset '{name}': {applied}")
+        cameras = list_available_cameras()
+        device_name = "Unknown"
+        for idx, cam_name in cameras:
+            if idx == camera:
+                device_name = cam_name
+                break
+        applied = PresetManager.apply_preset(camera, device_name, name)
+        click.echo(f"Applied preset '{name}' to device '{device_name}': {applied}")
     except Exception as e:
         click.echo(f"Error: {str(e)}", err=True)
         sys.exit(1)
@@ -166,10 +230,25 @@ def preset_list():
         click.echo("No presets found.")
     else:
         click.echo("Available presets:")
-        for name in presets:
-            click.echo(f"  - {name}")
+        for device, device_presets in presets.items():
+            click.echo(f"Device: {device}")
+            for name in device_presets:
+                click.echo(f"  - {name}")
 
 cli.add_command(preset)
+
+@cli.command()
+def gui():
+    """Launch the graphical user interface."""
+    try:
+        from .gui import launch_gui
+        launch_gui()
+    except ImportError:
+        click.echo("Error: PySide6 not found. Please install it with 'pip install PySide6'.", err=True)
+        sys.exit(1)
+    except Exception as e:
+        click.echo(f"Error launching GUI: {str(e)}", err=True)
+        sys.exit(1)
 
 if __name__ == '__main__':
     cli()

@@ -83,11 +83,11 @@ def test_preset_manager(mocker, tmp_path):
     mock_instance.get.return_value = 150 # some setting
     
     # Save
-    PresetManager.save_current_as_preset(0, "test-preset")
+    PresetManager.save_current_as_preset(0, "TestCam", "test-preset")
     assert test_presets.exists()
     
     # Apply
-    applied = PresetManager.apply_preset(0, "test-preset")
+    applied = PresetManager.apply_preset(0, "TestCam", "test-preset")
     assert "brightness" in applied
     assert applied["brightness"] == 150
 

@@ -8,19 +8,68 @@ import subprocess
 import threading
 import queue
 import re
+import base64
 from pathlib import Path
-import sounddevice as sd
-import soundfile as sf
+# import sounddevice as sd  # Lazy import
+# import soundfile as sf   # Lazy import
 import numpy as np
 import json
 
 # moviepy 2.x usage
-from moviepy import VideoFileClip, AudioFileClip
+# from moviepy import VideoFileClip, AudioFileClip # Lazy import
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 PRESETS_FILE = Path(".agentwebcam_presets.json")
+
+COMMON_RESOLUTIONS = [
+    (160, 120), (320, 240), (640, 480), (800, 600), 
+    (1024, 768), (1280, 720), (1920, 1080), (3840, 2160)
+]
+
+def get_camera_capabilities(camera_index):
+    """Probe for supported resolutions, hardware features (PTZ), and image properties."""
+    backend = cv2.CAP_DSHOW if sys.platform == "win32" else cv2.CAP_ANY
+    cap = cv2.VideoCapture(camera_index, backend)
+    if not cap.isOpened():
+        raise RuntimeError(f"Could not open camera {camera_index}")
+    
+    capabilities = {
+        "index": camera_index,
+        "resolutions": [],
+        "features": {},
+        "properties": {}
+    }
+    
+    # Probe resolutions
+    for w, h in COMMON_RESOLUTIONS:
+        cap.set(cv2.CAP_PROP_FRAME_WIDTH, w)
+        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, h)
+        actual_w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+        actual_h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+        if (actual_w, actual_h) not in capabilities["resolutions"]:
+            capabilities["resolutions"].append((actual_w, actual_h))
+    
+    # Check for hardware features
+    feature_map = {
+        "pan": cv2.CAP_PROP_PAN,
+        "tilt": cv2.CAP_PROP_TILT,
+        "zoom": cv2.CAP_PROP_ZOOM,
+        "autofocus": cv2.CAP_PROP_AUTOFOCUS,
+        "focus": cv2.CAP_PROP_FOCUS
+    }
+    for feature, prop_id in feature_map.items():
+        val = cap.get(prop_id)
+        capabilities["features"][feature] = (val != -1)
+
+    # Check for standard image properties
+    for prop_name, prop_id in CAMERA_PROPS.items():
+        val = cap.get(prop_id)
+        capabilities["properties"][prop_name] = (val != -1)
+
+    cap.release()
+    return capabilities
 
 def sanitize_filename(name):
     """Replace non-alphanumeric (plus _, -, .) with underscores and limit length."""
@@ -40,7 +89,7 @@ def get_camera_names_windows():
     try:
         cmd = ["powershell", "-NoProfile", "-Command", 
                "Get-CimInstance Win32_PnPEntity | Where-Object { $_.Service -eq 'usbvideo' } | Select-Object -ExpandProperty Caption"]
-        result = subprocess.run(cmd, capture_output=True, text=True)
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
         if result.returncode == 0:
             return [line.strip() for line in result.stdout.strip().split("\n") if line.strip()]
     except Exception: pass
@@ -72,28 +121,51 @@ def get_camera_names_macos():
 def list_available_cameras(limit=5):
     """Scan for available cameras and return a list of (index, name)."""
     available_cameras = []
+    
+    if sys.platform == "win32":
+        try:
+            from pygrabber.dshow_graph import FilterGraph
+            devices = FilterGraph().get_input_devices()
+            # pygrabber indices match cv2.CAP_DSHOW indices
+            for i, name in enumerate(devices):
+                available_cameras.append((i, name))
+            return available_cameras
+        except Exception as e:
+            logger.warning(f"Pygrabber failed, falling back to manual scan: {e}")
+
     system_names = []
-    if sys.platform == "win32": system_names = get_camera_names_windows()
-    elif sys.platform == "linux": system_names = get_camera_names_linux()
+    if sys.platform == "linux": system_names = get_camera_names_linux()
     elif sys.platform == "darwin": system_names = get_camera_names_macos()
         
     for i in range(limit):
-        cap = cv2.VideoCapture(i, cv2.CAP_ANY)
+        backend = cv2.CAP_DSHOW if sys.platform == "win32" else cv2.CAP_ANY
+        cap = cv2.VideoCapture(i, backend)
         if cap.isOpened():
-            ret, _ = cap.read()
-            if ret:
-                name = system_names[i] if i < len(system_names) else f"Camera {i}"
-                available_cameras.append((i, name))
+            name = system_names[i] if i < len(system_names) else f"Camera {i}"
+            available_cameras.append((i, name))
             cap.release()
     return available_cameras
 
-def list_available_microphones():
-    """List available audio input devices."""
+def list_available_microphones(timeout=5):
+    """List available audio input devices with a timeout."""
+    def _get_mics(q):
+        try:
+            import sounddevice as sd
+            devices = sd.query_devices()
+            mics = [(i, dev['name']) for i, dev in enumerate(devices) if dev['max_input_channels'] > 0]
+            q.put(mics)
+        except Exception as e:
+            logger.error(f"Error listing microphones: {e}")
+            q.put([])
+
+    q = queue.Queue()
+    t = threading.Thread(target=_get_mics, args=(q,))
+    t.daemon = True
+    t.start()
     try:
-        devices = sd.query_devices()
-        return [(i, dev['name']) for i, dev in enumerate(devices) if dev['max_input_channels'] > 0]
-    except Exception as e:
-        logger.error(f"Error listing microphones: {e}")
+        return q.get(timeout=timeout)
+    except queue.Empty:
+        logger.warning("Microphone scan timed out.")
         return []
 
 CAMERA_PROPS = {
@@ -169,30 +241,33 @@ class PresetManager:
             json.dump(presets, f, indent=4)
 
     @staticmethod
-    def save_current_as_preset(camera_index, name):
-        cap = cv2.VideoCapture(camera_index, cv2.CAP_ANY)
+    def save_current_as_preset(camera_index, device_name, preset_name):
+        backend = cv2.CAP_DSHOW if sys.platform == "win32" else cv2.CAP_ANY
+        cap = cv2.VideoCapture(camera_index, backend)
         if not cap.isOpened(): raise RuntimeError(f"Could not open camera {camera_index}")
         
         settings = {}
         for prop_name, prop_id in CAMERA_PROPS.items():
             val = cap.get(prop_id)
-            # Only save if it's a valid number (some cameras return -1 for unsupported)
             if val != -1: settings[prop_name] = val
         cap.release()
         
         presets = PresetManager.load_presets()
-        presets[name] = settings
+        if device_name not in presets:
+            presets[device_name] = {}
+        presets[device_name][preset_name] = settings
         PresetManager.save_presets(presets)
         return settings
 
     @staticmethod
-    def apply_preset(camera_index, name):
+    def apply_preset(camera_index, device_name, preset_name):
         presets = PresetManager.load_presets()
-        if name not in presets:
-            raise ValueError(f"Preset '{name}' not found.")
+        if device_name not in presets or preset_name not in presets[device_name]:
+            raise ValueError(f"Preset '{preset_name}' not found for device '{device_name}'.")
         
-        settings = presets[name]
-        cap = cv2.VideoCapture(camera_index, cv2.CAP_ANY)
+        settings = presets[device_name][preset_name]
+        backend = cv2.CAP_DSHOW if sys.platform == "win32" else cv2.CAP_ANY
+        cap = cv2.VideoCapture(camera_index, backend)
         if not cap.isOpened(): raise RuntimeError(f"Could not open camera {camera_index}")
         
         applied = {}
@@ -220,6 +295,7 @@ class AudioRecorder:
         self.thread.start()
 
     def _record(self):
+        import sounddevice as sd
         with sd.InputStream(samplerate=self.samplerate, device=self.device_index, channels=1, callback=self._callback):
             while not self._stop_event.is_set(): sd.sleep(100)
 
@@ -227,6 +303,7 @@ class AudioRecorder:
         self._stop_event.set()
         if hasattr(self, 'thread'): self.thread.join()
         if self.recording:
+            import soundfile as sf
             audio_data = np.concatenate(self.recording, axis=0)
             sf.write(output_path, audio_data, self.samplerate)
             return True
@@ -289,6 +366,27 @@ def is_motion_detected(prev_frame, curr_frame, threshold=25):
     motion_score = np.sum(thresh) / (curr_frame.shape[0] * curr_frame.shape[1])
     return motion_score > threshold / 100.0
 
+def get_motion_regions(prev_frame, curr_frame, threshold=25):
+    """Detect motion regions and return bounding boxes."""
+    if prev_frame is None: return []
+    diff = cv2.absdiff(prev_frame, curr_frame)
+    gray = cv2.cvtColor(diff, cv2.COLOR_BGR2GRAY)
+    blur = cv2.GaussianBlur(gray, (5, 5), 0)
+    _, thresh = cv2.threshold(blur, 20, 255, cv2.THRESH_BINARY)
+    contours, _ = cv2.findContours(thresh, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    
+    regions = []
+    h, w = curr_frame.shape[:2]
+    for cnt in contours:
+        if cv2.contourArea(cnt) < (w * h * (threshold / 1000.0)): continue
+        x, y, rw, rh = cv2.boundingRect(cnt)
+        regions.append({
+            "x": x, "y": y, "w": rw, "h": rh,
+            "rel_x": round(x / w, 3), "rel_y": round(y / h, 3),
+            "rel_w": round(rw / w, 3), "rel_h": round(rh / h, 3)
+        })
+    return regions
+
 def capture_image(camera_index, output_path):
     cap = cv2.VideoCapture(camera_index, cv2.CAP_ANY)
     if not cap.isOpened(): raise RuntimeError(f"Could not open camera {camera_index}")
@@ -300,11 +398,43 @@ def capture_image(camera_index, output_path):
         cv2.imwrite(str(output_path), frame)
     finally: cap.release()
 
+def capture_image_base64(camera_index):
+    """Capture a frame and return it as a base64 encoded string."""
+    cap = cv2.VideoCapture(camera_index, cv2.CAP_ANY)
+    if not cap.isOpened(): raise RuntimeError(f"Could not open camera {camera_index}")
+    try:
+        for _ in range(10): cap.read()
+        ret, frame = cap.read()
+        if not ret or frame is None: raise RuntimeError("Failed to capture image")
+        _, buffer = cv2.imencode('.jpg', frame)
+        return base64.b64encode(buffer).decode('utf-8')
+    finally: cap.release()
+
+def set_ptz(camera_index, pan=None, tilt=None, zoom=None):
+    """Set Pan, Tilt, and Zoom properties if supported."""
+    cap = cv2.VideoCapture(camera_index, cv2.CAP_ANY)
+    if not cap.isOpened(): raise RuntimeError(f"Could not open camera {camera_index}")
+    
+    results = {}
+    if pan is not None:
+        cap.set(cv2.CAP_PROP_PAN, pan)
+        results["pan"] = cap.get(cv2.CAP_PROP_PAN)
+    if tilt is not None:
+        cap.set(cv2.CAP_PROP_TILT, tilt)
+        results["tilt"] = cap.get(cv2.CAP_PROP_TILT)
+    if zoom is not None:
+        cap.set(cv2.CAP_PROP_ZOOM, zoom)
+        results["zoom"] = cap.get(cv2.CAP_PROP_ZOOM)
+    
+    cap.release()
+    return results
+
 def record_video(camera_index, output_path, duration, fps=30.0, resolution=(640, 480), 
                  audio=False, mic_index=None, subtitles=True, events_file=None, 
-                 overlay=False, motion=False, motion_threshold=25):
+                 overlay=False, motion=False, motion_threshold=25, motion_metadata=False):
     output_path = Path(output_path)
     srt_path = output_path.with_suffix(".srt")
+    meta_path = output_path.with_suffix(".json")
     temp_video = output_path.with_suffix(".temp.mp4")
     temp_audio = output_path.with_suffix(".temp.wav")
     
@@ -336,10 +466,18 @@ def record_video(camera_index, output_path, duration, fps=30.0, resolution=(640,
         curr_event_text = ""
         event_expiry = 0
         real_time_events = []
+        motion_log = []
         
         while (time.time() - start_time) < duration:
             ret, frame = cap.read()
-            if not ret: break
+            if not ret:
+                logger.warning("Failed to read frame. Attempting to reconnect...")
+                cap.release()
+                time.sleep(2.0)
+                cap = cv2.VideoCapture(camera_index, cv2.CAP_ANY)
+                cap.set(cv2.CAP_PROP_FRAME_WIDTH, resolution[0])
+                cap.set(cv2.CAP_PROP_FRAME_HEIGHT, resolution[1])
+                continue
             
             # Handle Events
             while not event_queue.empty():
@@ -353,6 +491,11 @@ def record_video(camera_index, output_path, duration, fps=30.0, resolution=(640,
             
             # Motion Detection
             if motion:
+                if motion_metadata:
+                    regions = get_motion_regions(prev_frame, frame, threshold=motion_threshold)
+                    if regions:
+                        motion_log.append({"time": round(time.time() - start_time, 3), "regions": regions})
+                
                 if not is_motion_detected(prev_frame, frame, threshold=motion_threshold):
                     prev_frame = frame.copy()
                     continue
@@ -365,6 +508,10 @@ def record_video(camera_index, output_path, duration, fps=30.0, resolution=(640,
         
         out.release(); stop_listener.set()
         if recorder: recorder.stop(temp_audio)
+        
+        if motion_metadata and motion_log:
+            with open(meta_path, "w") as f:
+                json.dump({"motion": motion_log}, f, indent=4)
             
         if subtitles:
             total_duration = time.time() - start_time
@@ -380,6 +527,7 @@ def record_video(camera_index, output_path, duration, fps=30.0, resolution=(640,
             srt.build(str(srt_path))
 
         if audio and temp_audio.exists():
+            from moviepy import VideoFileClip, AudioFileClip
             v_clip, a_clip = VideoFileClip(str(temp_video)), AudioFileClip(str(temp_audio))
             final = v_clip.with_audio(a_clip.with_duration(v_clip.duration))
             final.write_videofile(str(output_path), codec="libx264", audio_codec="aac", logger=None)
