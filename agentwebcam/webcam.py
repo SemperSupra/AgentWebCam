@@ -118,33 +118,47 @@ def get_camera_names_macos():
     except Exception: pass
     return []
 
-def list_available_cameras(limit=5):
-    """Scan for available cameras and return a list of (index, name)."""
-    available_cameras = []
-    
-    if sys.platform == "win32":
+def list_available_cameras(limit=5, timeout=10):
+    """Scan for available cameras and return a list of (index, name) with a timeout."""
+    def _scan(q):
         try:
-            from pygrabber.dshow_graph import FilterGraph
-            devices = FilterGraph().get_input_devices()
-            # pygrabber indices match cv2.CAP_DSHOW indices
-            for i, name in enumerate(devices):
-                available_cameras.append((i, name))
-            return available_cameras
-        except Exception as e:
-            logger.warning(f"Pygrabber failed, falling back to manual scan: {e}")
+            available_cameras = []
+            if sys.platform == "win32":
+                try:
+                    from pygrabber.dshow_graph import FilterGraph
+                    devices = FilterGraph().get_input_devices()
+                    for i, name in enumerate(devices):
+                        available_cameras.append((i, name))
+                    q.put(available_cameras)
+                    return
+                except Exception as e:
+                    logger.warning(f"Pygrabber failed, falling back to manual scan: {e}")
 
-    system_names = []
-    if sys.platform == "linux": system_names = get_camera_names_linux()
-    elif sys.platform == "darwin": system_names = get_camera_names_macos()
-        
-    for i in range(limit):
-        backend = cv2.CAP_DSHOW if sys.platform == "win32" else cv2.CAP_ANY
-        cap = cv2.VideoCapture(i, backend)
-        if cap.isOpened():
-            name = system_names[i] if i < len(system_names) else f"Camera {i}"
-            available_cameras.append((i, name))
-            cap.release()
-    return available_cameras
+            system_names = []
+            if sys.platform == "linux": system_names = get_camera_names_linux()
+            elif sys.platform == "darwin": system_names = get_camera_names_macos()
+                
+            for i in range(limit):
+                backend = cv2.CAP_DSHOW if sys.platform == "win32" else cv2.CAP_ANY
+                cap = cv2.VideoCapture(i, backend)
+                if cap.isOpened():
+                    name = system_names[i] if i < len(system_names) else f"Camera {i}"
+                    available_cameras.append((i, name))
+                    cap.release()
+            q.put(available_cameras)
+        except Exception as e:
+            logger.error(f"Error scanning cameras: {e}")
+            q.put([])
+
+    q = queue.Queue()
+    t = threading.Thread(target=_scan, args=(q,))
+    t.daemon = True
+    t.start()
+    try:
+        return q.get(timeout=timeout)
+    except queue.Empty:
+        logger.warning("Camera scan timed out.")
+        return []
 
 def list_available_microphones(timeout=5):
     """List available audio input devices with a timeout."""

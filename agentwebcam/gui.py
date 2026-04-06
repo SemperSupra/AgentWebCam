@@ -49,7 +49,7 @@ class JoypadWidget(QWidget):
         painter.drawEllipse(self.handle_pos.x() - 10, self.handle_pos.y() - 10, 20, 20)
 
     def mousePressEvent(self, event):
-        if self.dragging or self.isEnabled():
+        if self.isEnabled():
             if event.button() == Qt.LeftButton:
                 self.dragging = True
                 self.update_pos(event.pos())
@@ -123,6 +123,13 @@ class CameraThread(QThread):
                 self.cap.set(cv2.CAP_PROP_AUTOFOCUS, 0)
             self.cap.set(PTZ_PROPS[prop], value)
 
+class DeviceScannerThread(QThread):
+    devices_scanned = Signal(list)
+
+    def run(self):
+        cameras = list_available_cameras()
+        self.devices_scanned.emit(cameras)
+
 class AgentWebCamGUI(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -132,9 +139,10 @@ class AgentWebCamGUI(QMainWindow):
         self.current_camera_index = 0
         self.current_device_name = ""
         self.camera_thread = None
+        self.scanner_thread = None
 
         self.init_ui()
-        self.refresh_devices()
+        self.start_device_scan()
         self.refresh_presets()
 
     def init_ui(self):
@@ -145,7 +153,7 @@ class AgentWebCamGUI(QMainWindow):
         # Left Side: Preview
         preview_widget = QWidget()
         preview_layout = QVBoxLayout(preview_widget)
-        self.preview_label = QLabel("No Camera Selected")
+        self.preview_label = QLabel("Scanning for cameras...")
         self.preview_label.setAlignment(Qt.AlignCenter)
         self.preview_label.setStyleSheet("background-color: black; color: white;")
         self.preview_label.setMinimumSize(640, 480)
@@ -153,6 +161,7 @@ class AgentWebCamGUI(QMainWindow):
 
         btn_layout = QHBoxLayout()
         self.snap_btn = QPushButton("Take Snapshot")
+        self.snap_btn.setEnabled(False)
         self.snap_btn.clicked.connect(self.take_snapshot)
         btn_layout.addWidget(self.snap_btn)
         preview_layout.addLayout(btn_layout)
@@ -170,6 +179,8 @@ class AgentWebCamGUI(QMainWindow):
         device_group = QGroupBox("Devices")
         device_layout = QVBoxLayout(device_group)
         self.cam_combo = QComboBox()
+        self.cam_combo.addItem("Scanning...")
+        self.cam_combo.setEnabled(False)
         self.cam_combo.currentIndexChanged.connect(self.change_camera)
         device_layout.addWidget(QLabel("Camera:"))
         device_layout.addWidget(self.cam_combo)
@@ -181,6 +192,7 @@ class AgentWebCamGUI(QMainWindow):
         
         joy_layout = QHBoxLayout()
         self.joypad = JoypadWidget()
+        self.joypad.setEnabled(False)
         self.joypad.changed.connect(self.joypad_changed)
         joy_layout.addWidget(self.joypad)
         
@@ -188,8 +200,10 @@ class AgentWebCamGUI(QMainWindow):
         zoom_layout = QVBoxLayout(zoom_widget)
         self.zoom_slider = QSlider(Qt.Vertical)
         self.zoom_slider.setRange(0, 100)
+        self.zoom_slider.setEnabled(False)
         self.zoom_slider.valueChanged.connect(lambda val: self.update_ptz("zoom", val))
         self.zoom_label = QLabel("Zoom")
+        self.zoom_label.setEnabled(False)
         zoom_layout.addWidget(self.zoom_label)
         zoom_layout.addWidget(self.zoom_slider)
         joy_layout.addWidget(zoom_widget)
@@ -198,8 +212,10 @@ class AgentWebCamGUI(QMainWindow):
         
         self.focus_slider = QSlider(Qt.Horizontal)
         self.focus_slider.setRange(0, 255)
+        self.focus_slider.setEnabled(False)
         self.focus_slider.valueChanged.connect(lambda val: self.update_ptz("focus", val))
         self.focus_label = QLabel("Focus (Manual):")
+        self.focus_label.setEnabled(False)
         ptz_inner_layout.addWidget(self.focus_label)
         ptz_inner_layout.addWidget(self.focus_slider)
         
@@ -211,9 +227,11 @@ class AgentWebCamGUI(QMainWindow):
         self.sliders = {}
         for prop_name in CAMERA_PROPS:
             label = QLabel(f"{prop_name.capitalize()}:")
+            label.setEnabled(False)
             props_inner_layout.addWidget(label)
             slider = QSlider(Qt.Horizontal)
             slider.setRange(0, 255)
+            slider.setEnabled(False)
             slider.valueChanged.connect(lambda val, p=prop_name: self.update_property(p, val))
             self.sliders[prop_name] = {"slider": slider, "label": label}
             props_inner_layout.addWidget(slider)
@@ -238,16 +256,25 @@ class AgentWebCamGUI(QMainWindow):
 
         main_layout.addWidget(scroll, 1)
 
-    def refresh_devices(self):
+    def start_device_scan(self):
+        self.scanner_thread = DeviceScannerThread()
+        self.scanner_thread.devices_scanned.connect(self.on_devices_scanned)
+        self.scanner_thread.start()
+
+    @Slot(list)
+    def on_devices_scanned(self, cameras):
         self.cam_combo.blockSignals(True)
         self.cam_combo.clear()
-        cameras = list_available_cameras()
-        for index, name in cameras:
-            self.cam_combo.addItem(name, index)
-        self.cam_combo.blockSignals(False)
-        
-        if cameras:
+        if not cameras:
+            self.cam_combo.addItem("No cameras found")
+            self.preview_label.setText("No cameras found.")
+        else:
+            for index, name in cameras:
+                self.cam_combo.addItem(name, index)
+            self.cam_combo.setEnabled(True)
+            self.snap_btn.setEnabled(True)
             self.cam_combo.setCurrentIndex(0)
+            self.cam_combo.blockSignals(False)
             self.change_camera(0)
 
     def refresh_presets(self):
@@ -420,6 +447,8 @@ class AgentWebCamGUI(QMainWindow):
     def closeEvent(self, event):
         if self.camera_thread:
             self.camera_thread.stop()
+        if self.scanner_thread:
+            self.scanner_thread.wait()
         event.accept()
 
 def launch_gui():
