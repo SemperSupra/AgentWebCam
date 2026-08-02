@@ -8,15 +8,22 @@ A command-line tool designed for AI agents (Gemini, Codex, etc.) to capture snap
 - **Record Video:** Record fixed-duration video clips.
 
 ## Installation
+
+### Python package
+
 1. Ensure Python 3.9+ is installed.
-2. Install dependencies:
+2. Install the package and dependencies:
    ```bash
-   pip install opencv-python click numpy
+   pip install .
    ```
-3. (Optional) Install the package in editable mode:
+3. For development, install in editable mode with tests:
    ```bash
-   pip install -e .
+   pip install -e ".[test]"
    ```
+
+### Windows release assets
+
+Windows releases can include a standalone x64 executable and a portable ZIP. Each asset has an adjacent `.sha256` checksum file. See [Windows release and Package Foundry integration](docs/windows-package-foundry.md) for the local build, verification, release, and deployment-point workflow.
 
 ## Usage
 ### List available cameras
@@ -61,6 +68,11 @@ agentwebcam preset apply night-vision
 agentwebcam preset list
 ```
 
+### Launch the GUI
+```bash
+agentwebcam gui
+```
+
 ## Advanced Features
 - **Autotuning:** Automatically adjusts hardware settings to achieve optimal image balance.
 - **Hardware Presets:** Save and load custom camera configurations for different environments (e.g., night, low-light).
@@ -68,6 +80,7 @@ agentwebcam preset list
 - **Motion Detection:** Saves disk space by only recording when significant movement is detected.
 - **Microphone Support:** Record synchronized audio from any detected input device.
 - **SRT Subtitles:** Generates sidecar subtitle files for post-capture analysis.
+
 ### macOS
 - **Permissions:** You must grant Terminal (or your IDE) permission to access the Camera. If it doesn't prompt, check System Settings > Privacy & Security > Camera.
 - **Backends:** Uses `AVFoundation`.
