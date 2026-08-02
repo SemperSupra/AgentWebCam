@@ -26,6 +26,10 @@ wheels/
 .coverage
 htmlcov/
 
+# Local packaging
+.build/
+artifacts/
+
 # Local configuration
 .env
 .agentwebcam_presets.json
