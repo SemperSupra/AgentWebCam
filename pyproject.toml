@@ -20,6 +20,9 @@ test = [
     "pytest",
     "pytest-mock",
 ]
+build = [
+    "pyinstaller>=6.0,<7",
+]
 
 [project.scripts]
 agentwebcam = "agentwebcam.cli:cli"
