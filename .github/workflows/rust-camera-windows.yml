@@ -1,0 +1,36 @@
+name: Native Windows camera qualification
+on:
+  push:
+    branches: [release/rust-operator]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  synthetic:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: |
+          rustup update stable --no-self-update
+          if ($LASTEXITCODE) { exit 1 }
+          cargo +stable test --locked
+          if ($LASTEXITCODE) { exit 1 }
+          cargo +stable build --locked
+          if ($LASTEXITCODE) { exit 1 }
+          $dir = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'camera-smoke')
+          Copy-Item target/debug/agentwebcam.exe $dir
+          Set-Location $dir
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          $result = .\agentwebcam.exe self-test --output test.png | ConvertFrom-Json
+          if ($LASTEXITCODE -or !$result.ok -or !$result.data.synthetic) { throw 'Synthetic capture failed' }
+          $before = (Get-FileHash test.png).Hash
+          $again = .\agentwebcam.exe self-test --output test.png | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 1 -or $again.error -ne 'exists' -or (Get-FileHash test.png).Hash -ne $before) { throw 'Overwrite gate failed' }
+          exit 0
