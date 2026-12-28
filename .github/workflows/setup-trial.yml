@@ -24,7 +24,7 @@ jobs:
           if ($LASTEXITCODE) { throw 'Rust build failed' }
           ./windows/Build-Setup.ps1 -Application rust/target/release/agentwebcam.exe
       - name: Install, isolate, capture, open demo, remove
-        shell: powershell
+        shell: pwsh
         run: |
           $ErrorActionPreference='Stop'
           $setup=(Get-Item windows/AgentWebCamSetup-*.exe).FullName
@@ -35,23 +35,46 @@ jobs:
           $env:PATH="$env:SystemRoot\System32;$env:SystemRoot"
           & "$dir\agentwebcam.exe" self-test --video --output clip.mp4
           if ($LASTEXITCODE) { throw 'Installed media tools failed' }
-          & "$dir\Test-Camera.ps1"
+          & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -File "$dir\Test-Camera.ps1"
           if ($LASTEXITCODE) { throw 'List failed' }
-          $app=Start-Process "$dir\software\agentwebcam.exe" -ArgumentList 'gui','--demo' -WindowStyle Hidden -RedirectStandardError "$env:TEMP\demo.err" -PassThru
-          Start-Sleep 6
-          $app.Refresh()
-          if ($app.HasExited -or $app.MainWindowTitle -ne 'AgentWebCam' -or !$app.Responding) { Get-Content "$env:TEMP\demo.err"; throw 'Window failed' }
-          if (!$app.CloseMainWindow() -or !$app.WaitForExit(10000)) { throw 'Close failed' }
-          if ((Start-Process "$dir\Uninstall.exe" -ArgumentList '/S' -PassThru -Wait).ExitCode) { throw 'Removal failed' }
+      - name: Validate software preview independently
+        shell: pwsh
+        run: |
+          $dir=Join-Path $env:LOCALAPPDATA 'Programs\AgentWebCam\0.2.0-alpha.2'
+          $env:PATH="$env:SystemRoot\System32;$env:SystemRoot"
+          $info = Start-Process "$dir\software\agentwebcam.exe" -ArgumentList 'gui','--demo' -WindowStyle Hidden -RedirectStandardError "$env:TEMP\demo.err" -PassThru
+          try {
+            for ($n=0; $n -lt 100; $n++) {
+              Start-Sleep -Milliseconds 250
+              $info.Refresh()
+              if ($info.HasExited) { throw "Early exit code $($info.ExitCode)" }
+              if ($info.MainWindowTitle -eq 'AgentWebCam' -and $info.Responding) { break }
+            }
+            if ($info.MainWindowTitle -ne 'AgentWebCam' -or !$info.Responding) { throw "No responsive window. Handle $($info.MainWindowHandle)" }
+            Start-Sleep -Seconds 2
+            if (!$info.CloseMainWindow() -or !$info.WaitForExit(10000) -or $info.ExitCode -ne 0) { throw 'Close failed' }
+          } finally {
+            Get-Content "$env:TEMP\demo.err"
+            if (!$info.HasExited) { $info.Kill() }
+          }
+      - name: Verify uninstall and preservation
+        if: always()
+        shell: powershell
+        run: |
+          $dir=Join-Path $env:LOCALAPPDATA 'Programs\AgentWebCam\0.2.0-alpha.2'
+          Set-Location "$env:RUNNER_TEMP\isolated"
+          if ((Start-Process "$dir\Uninstall.exe"  -ArgumentList '/S' -PassThru -Wait).ExitCode) { throw 'Removal failed' }
           Start-Sleep 3
           if ((Test-Path $dir) -or !(Test-Path clip.mp4)) { throw 'Removal residue or loss' }
           Write-Host 'LIFECYCLE_PASS'
-      - name: Stage tested installer for Foundry inventory
+      - name: Stage installer for Foundry inventory
+        if: always()
         shell: pwsh
         run: |
           New-Item -ItemType Directory dist | Out-Null
           Copy-Item windows/AgentWebCamSetup-*.exe dist/
       - name: Foundry non-promoting trust bundle
+        if: always()
         uses: SemperSupra/windows-package-foundry/actions/release-trust@923d004bec24fa4f85bfce13b82701080661c09d
         with:
           artifact-root: ${{ github.workspace }}/dist
