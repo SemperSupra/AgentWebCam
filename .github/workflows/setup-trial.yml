@@ -1,7 +1,7 @@
 name: Windows setup lifecycle
 on:
   push:
-    branches: [release/windows-setup]
+    branches: [release/attended]
 permissions:
   contents: read
 jobs:
@@ -22,17 +22,23 @@ jobs:
           rustup update stable --no-self-update
           cargo +stable build --release --locked --manifest-path rust/Cargo.toml
           if ($LASTEXITCODE) { throw 'Rust build failed' }
+          cargo +stable test --release --locked --manifest-path rust/Cargo.toml
+          if ($LASTEXITCODE) { throw 'Rust tests failed' }
           ./windows/Build-Setup.ps1 -Application rust/target/release/agentwebcam.exe
-      - name: Install, isolate, capture, open demo, remove
+      - name: Install, check both entry points and verify synthetic clip
         shell: pwsh
         run: |
           $ErrorActionPreference='Stop'
           $setup=(Get-Item windows/AgentWebCamSetup-*.exe).FullName
-          $dir=Join-Path $env:LOCALAPPDATA 'Programs\AgentWebCam\0.2.0-alpha.2'
+          $dir=Join-Path $env:LOCALAPPDATA 'Programs\AgentWebCam\0.2.0-alpha.3'
           $smoke=New-Item -ItemType Directory -Path "$env:RUNNER_TEMP\isolated"
           if ((Start-Process $setup -ArgumentList '/S' -Wait -PassThru).ExitCode) { throw 'Install failed' }
           Set-Location $smoke.FullName
           $env:PATH="$env:SystemRoot\System32;$env:SystemRoot"
+          foreach ($app in @("$dir\agentwebcam.exe","$dir\software\agentwebcam.exe")) {
+            $result=& $app doctor | ConvertFrom-Json
+            if ($LASTEXITCODE -or !$result.ok -or !$result.data.ffmpeg_present -or !$result.data.ffprobe_present -or $result.data.remote_input -ne $false) { throw 'Dependency contract' }
+          }
           & "$dir\agentwebcam.exe" self-test --video --output clip.mp4
           if ($LASTEXITCODE) { throw 'Installed media tools failed' }
           & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -File "$dir\Test-Camera.ps1"
@@ -40,7 +46,7 @@ jobs:
       - name: Validate software preview independently
         shell: pwsh
         run: |
-          $dir=Join-Path $env:LOCALAPPDATA 'Programs\AgentWebCam\0.2.0-alpha.2'
+          $dir=Join-Path $env:LOCALAPPDATA 'Programs\AgentWebCam\0.2.0-alpha.3'
           $env:PATH="$env:SystemRoot\System32;$env:SystemRoot"
           $info = Start-Process "$dir\software\agentwebcam.exe" -ArgumentList 'gui','--demo' -WindowStyle Hidden -RedirectStandardError "$env:TEMP\demo.err" -PassThru
           try {
@@ -61,7 +67,7 @@ jobs:
         if: always()
         shell: powershell
         run: |
-          $dir=Join-Path $env:LOCALAPPDATA 'Programs\AgentWebCam\0.2.0-alpha.2'
+          $dir=Join-Path $env:LOCALAPPDATA 'Programs\AgentWebCam\0.2.0-alpha.3'
           Set-Location "$env:RUNNER_TEMP\isolated"
           if ((Start-Process "$dir\Uninstall.exe"  -ArgumentList '/S' -PassThru -Wait).ExitCode) { throw 'Removal failed' }
           Start-Sleep 3

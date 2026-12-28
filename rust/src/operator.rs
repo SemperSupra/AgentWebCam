@@ -6,6 +6,7 @@ use std::thread;
 type Choices = Vec<(String, String)>;
 enum Request {
     Save(PathBuf),
+    Record(PathBuf),
     Stop,
 }
 #[derive(Default)]
@@ -25,6 +26,7 @@ fn stream(id: Option<String>) -> Session {
     let shared = latest.clone();
     let task = thread::spawn(move || {
         let result = (|| -> Result<()> {
+            let _lease = id.as_ref().map(|_| session::Lease::local()).transpose()?;
             let mut next: Box<dyn FnMut() -> Result<Image>> = match &id {
                 Some(s) => Box::new(source(s)?),
                 None => Box::new(pattern()),
@@ -39,6 +41,23 @@ fn stream(id: Option<String>) -> Session {
                 }
                 if id.is_none() {
                     thread::sleep(Duration::from_millis(65))
+                }
+                if let Ok(Request::Record(path)) = command {
+                    let result =
+                        media::checked_save(&path, 2, id.as_deref(), &mut next, || {
+                            match rx.try_recv() {
+                                Err(mpsc::TryRecvError::Empty) => Ok(()),
+                                _ => Err("revoked"),
+                            }
+                        });
+                    if result == Err("revoked") {
+                        return Ok(());
+                    }
+                    shared.lock().unwrap().receipt = Some(match result {
+                        Ok(_) => format!("Saved {}", path.display()),
+                        Err(e) => format!("Clip failed · {e}"),
+                    });
+                    continue;
                 }
                 let frame = next()?;
                 if let Ok(Request::Save(path)) = command {
@@ -67,6 +86,7 @@ struct Panel {
     session: Option<Session>,
     stopping: bool,
     pending: bool,
+    recording: bool,
     texture: Option<egui::TextureHandle>,
     received: Option<Instant>,
     status: String,
@@ -83,6 +103,7 @@ impl Panel {
             session: None,
             stopping: false,
             pending: false,
+            recording: false,
             texture: None,
             received: None,
             status: String::new(),
@@ -137,6 +158,7 @@ impl Panel {
         let mut feed = s.latest.lock().unwrap();
         if let Some(msg) = feed.receipt.take() {
             self.pending = false;
+            self.recording = false;
             self.status = msg
         }
         if s.task.is_finished() {
@@ -148,6 +170,7 @@ impl Panel {
             self.session = None;
             self.stopping = false;
             self.pending = false;
+            self.recording = false;
             self.texture = None;
             self.received = None;
             self.selected = None;
@@ -178,6 +201,9 @@ impl Panel {
                 .is_some_and(|t| t.elapsed() < Duration::from_secs(2))
     }
     fn save(&mut self) {
+        self.submit(false)
+    }
+    fn submit(&mut self, video: bool) {
         if !self.ready() {
             return;
         }
@@ -186,39 +212,83 @@ impl Panel {
             .unwrap_or_default()
             .as_nanos();
         let path = PathBuf::from(&self.folder).join(format!(
-            "{}-{t}.png",
-            if self.demo { "demo" } else { "snapshot" }
+            "{}-{t}.{}",
+            if self.demo { "demo" } else { "capture" },
+            if video { "mp4" } else { "png" }
         ));
         if self
             .session
             .as_ref()
             .unwrap()
             .tx
-            .try_send(Request::Save(path))
+            .try_send(if video {
+                Request::Record(path)
+            } else {
+                Request::Save(path)
+            })
             .is_ok()
         {
             self.pending = true;
-            self.status = "Saving next frame…".into()
+            self.recording = video;
+            self.status = if video {
+                "Recording or verifying clip…"
+            } else {
+                "Saving next frame…"
+            }
+            .into()
         }
     }
     fn draw(&mut self, ctx: &egui::Context) {
         self.poll(ctx);
         ctx.request_repaint_after(Duration::from_millis(40));
         let idle = self.session.is_none() && self.scan.is_none();
-        let accent = Color32::from_rgb(89, 216, 190);
+        let accent = if self.recording {
+            Color32::from_rgb(255, 111, 103)
+        } else {
+            Color32::from_rgb(89, 216, 190)
+        };
+        let mode = if self.stopping {
+            "STOPPING"
+        } else if self.recording {
+            if self.demo {
+                "DEMO CLIP"
+            } else {
+                "RECORDING / PROCESSING"
+            }
+        } else if self.demo {
+            "SYNTHETIC DEMO"
+        } else if self.session.is_none() {
+            "IDLE"
+        } else if self.received.is_none() {
+            "OPENING"
+        } else if self
+            .received
+            .is_some_and(|t| t.elapsed() >= Duration::from_secs(2))
+        {
+            "STALE"
+        } else {
+            "LIVE PREVIEW"
+        };
+        if !self.demo
+            && self.session.is_some()
+            && ctx.input(|i| i.viewport().minimized == Some(true))
+        {
+            self.stop()
+        }
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.stop()
+        }
+
         egui::TopBottomPanel::top("title").show(ctx, |ui| {
             ui.add_space(8.);
             ui.horizontal(|ui| {
                 ui.heading("AgentWebCam");
+                ui.label(format!(
+                    "Local operator · PID {} · Input disabled",
+                    std::process::id()
+                ));
                 ui.separator();
-                ui.label(
-                    RichText::new(if self.demo {
-                        "SYNTHETIC DEMO"
-                    } else {
-                        "LOCAL PREVIEW"
-                    })
-                    .color(accent),
-                );
+                ui.label(RichText::new(mode).color(accent));
             });
             ui.add_space(8.);
         });
@@ -272,7 +342,7 @@ impl Panel {
                 }
                 ui.add_space(16.);
                 ui.separator();
-                ui.strong("Snapshot folder");
+                ui.strong("Capture folder");
                 ui.text_edit_singleline(&mut self.folder);
                 if ui
                     .add_enabled(
@@ -286,7 +356,25 @@ impl Panel {
                     self.save()
                 }
                 ui.add_space(12.);
+                if ui
+                    .add_enabled(
+                        self.ready() && !self.folder.trim().is_empty(),
+                        egui::Button::new("Record 2 s · MP4"),
+                    )
+                    .clicked()
+                {
+                    self.submit(true)
+                }
                 ui.label(&self.status);
+                ui.separator();
+                ui.label("Esc stops this preview");
+                ui.collapsing("Diagnostics", |ui| {
+                    let h = health::report();
+                    ui.label(format!(
+                        "FFmpeg present {}\nffprobe present {}\nUpdates manual",
+                        h["ffmpeg_present"], h["ffprobe_present"]
+                    ));
+                });
             });
         egui::CentralPanel::default().show(ctx, |ui| {
             if let (Some(tex), Some(t)) = (&self.texture, self.received) {

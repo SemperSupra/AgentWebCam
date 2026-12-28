@@ -36,7 +36,7 @@ pub fn verify(bytes: &[u8], im: &Image) -> Result<()> {
     Ok(())
 }
 fn check_video(file: &Path, w: u32, h: u32, count: u32) -> Result<()> {
-    let out = Command::new("ffprobe")
+    let out = Command::new(health::tool("ffprobe")?)
         .args([
             "-v",
             "error",
@@ -89,15 +89,30 @@ fn preflight(path: &Path, seconds: u32) -> Result<()> {
     }
     Ok(())
 }
-pub fn capture(path: &Path, seconds: u32, id: &str) -> Result<Value> {
+pub fn capture(path: &Path, seconds: u32, id: &str, origin: &str) -> Result<Value> {
     preflight(path, seconds)?;
-    save(path, seconds, Some(id), source(id)?)
+    let op = if seconds == 0 {
+        "Save PNG".to_string()
+    } else {
+        format!("Record {seconds}s MP4")
+    };
+    let mut lease = session::Lease::request(id, origin, &op)?;
+    checked_save(path, seconds, Some(id), source(id)?, || lease.check())
 }
 pub fn save(
     path: &Path,
     seconds: u32,
     id: Option<&str>,
+    next: impl FnMut() -> Result<Image>,
+) -> Result<Value> {
+    checked_save(path, seconds, id, next, || Ok(()))
+}
+pub fn checked_save(
+    path: &Path,
+    seconds: u32,
+    id: Option<&str>,
     mut next: impl FnMut() -> Result<Image>,
+    mut check: impl FnMut() -> Result<()>,
 ) -> Result<Value> {
     preflight(path, seconds)?;
     let video = seconds != 0;
@@ -119,7 +134,9 @@ pub fn save(
         if id.is_some() {
             std::thread::sleep(due.saturating_duration_since(Instant::now()))
         }
+        check()?;
         let im = next()?;
+        check()?;
         if let Some(p) = previous {
             fresh(p, im.stamp)?
         }
@@ -146,7 +163,7 @@ pub fn save(
     let (w, h) = dims.ok_or("empty")?;
     let elapsed = start.elapsed().as_millis();
     if video {
-        let ok = Command::new("ffmpeg")
+        let ok = Command::new(health::tool("ffmpeg")?)
             .current_dir(tmp.path())
             .args([
                 "-nostdin",
@@ -178,6 +195,7 @@ pub fn save(
         .open(&file)
         .and_then(|f| f.sync_all())
         .map_err(|_| "write")?;
+    check()?;
     std::fs::hard_link(&file, path).map_err(|e| {
         if e.kind() == std::io::ErrorKind::AlreadyExists {
             "exists"
@@ -192,6 +210,18 @@ pub fn save(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn revoke_before_publish() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("blocked.png");
+        let mut calls = 0;
+        let r = checked_save(&p, 0, None, pattern(), || {
+            calls += 1;
+            if calls == 3 { Err("revoked") } else { Ok(()) }
+        });
+        assert_eq!(r, Err("revoked"));
+        assert_eq!(d.path().read_dir().unwrap().count(), 0);
+    }
     #[test]
     fn no_clobber() {
         let dir = tempfile::tempdir().unwrap();

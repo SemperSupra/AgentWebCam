@@ -1,6 +1,8 @@
+mod health;
 mod media;
 mod operator;
 mod server;
+mod session;
 use cameras::{Device, Error, PixelFormat, StreamConfig};
 use clap::{Parser, Subcommand};
 use serde_json::{Value, json};
@@ -21,6 +23,10 @@ struct App {
 }
 #[derive(Subcommand)]
 enum Action {
+    /// Report dependency presence and permission limits without opening a device.
+    Doctor,
+    #[command(hide = true)]
+    Indicator,
     /// Open the operator window. Demo never touches a camera.
     Gui {
         #[arg(long)]
@@ -178,13 +184,15 @@ fn pattern() -> impl FnMut() -> Result<Image> {
 }
 fn run(a: Action) -> Result<Value> {
     match a {
+        Action::Doctor => Ok(health::report()),
+        Action::Indicator => unreachable!(),
         Action::List => list(),
-        Action::Snap { camera, output } => media::capture(&output, 0, &camera),
+        Action::Snap { camera, output } => media::capture(&output, 0, &camera, "CLI"),
         Action::Record {
             camera,
             output,
             seconds,
-        } => media::capture(&output, seconds, &camera),
+        } => media::capture(&output, seconds, &camera, "CLI"),
         Action::SelfTest { output, video } => {
             media::save(&output, u32::from(video), None, pattern())
         }
@@ -195,12 +203,18 @@ fn envelope(v: Result<Value>) -> Value {
     match v {
         Ok(data) => json!({"version":1,"ok":true,"data":data}),
         Err(code) => {
-            json!({"version":1,"ok":false,"error":code,"retry":match code{"exists"=>"choose a new path","permission_denied"=>"check local camera permissions","busy"=>"release the other camera owner","invalid_output"=>"check extension and parent directory",_=>"check source and dependencies, then list again"}})
+            json!({"version":1,"ok":false,"error":code,"retry":match code{"approval_required"=>"obtain local permission before retrying","revoked"=>"stop and consult the operator","exists"=>"choose a new path","permission_denied"=>"check local camera permissions","busy"=>"release the other camera owner","invalid_output"=>"check extension and parent directory",_=>"check source and dependencies, then list again"}})
         }
     }
 }
 fn main() {
     let args = App::parse();
+    if matches!(args.command, Action::Indicator) {
+        if session::indicator().is_err() {
+            std::process::exit(1)
+        }
+        return;
+    }
     if let Action::Gui { demo } = args.command {
         if let Err(e) = operator::start(demo) {
             eprintln!("{e}");

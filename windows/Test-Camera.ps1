@@ -1,3 +1,4 @@
+# Alpha 3 requires local approval for each of the three operations. Deny unexpected requests.
 # Use only on an approved local host with a non-sensitive changing test pattern.
 [CmdletBinding()]
 param([string]$CameraId,[string]$EvidenceDirectory)

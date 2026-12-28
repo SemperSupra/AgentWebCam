@@ -1,0 +1,184 @@
+use super::*;
+use eframe::egui;
+use std::{
+    fs::File,
+    io::{BufRead, Read, Write},
+    process::{Child, Command, Stdio},
+    sync::mpsc,
+    thread,
+};
+
+pub struct Lease {
+    _file: File,
+    indicator: Option<Child>,
+}
+fn lock(file: PathBuf) -> Result<File> {
+    let f = File::options()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(file)
+        .map_err(|_| "lock_unavailable")?;
+    f.try_lock().map_err(|e| match e {
+        std::fs::TryLockError::WouldBlock => "busy",
+        _ => "lock_unavailable",
+    })?;
+    Ok(f)
+}
+impl Lease {
+    pub fn local() -> Result<Self> {
+        let home = std::env::home_dir()
+            .filter(|p| p.is_absolute())
+            .ok_or("lock_unavailable")?;
+        Ok(Self {
+            _file: lock(home.join(".agentwebcam-capture.lock"))?,
+            indicator: None,
+        })
+    }
+    pub fn request(id: &str, origin: &str, operation: &str) -> Result<Self> {
+        let mut lease = Self::local()?;
+        let device = unique(devices()?.into_iter().filter(|d| d.id.0 == id))?;
+        let exe = std::env::current_exe().map_err(|_| "indicator_unavailable")?;
+        let mut child = Command::new(exe)
+            .arg("indicator")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .map_err(|_| "indicator_unavailable")?;
+        let out = child.stdout.take().unwrap();
+        lease.indicator = Some(child);
+        let title = format!("{} · PID {} · {}", origin, std::process::id(), operation);
+        let label = format!("{} · {}", device.name, id);
+        writeln!(
+            lease.indicator.as_mut().unwrap().stdin.as_mut().unwrap(),
+            "{}",
+            json!([title, label])
+        )
+        .map_err(|_| "indicator_unavailable")?;
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
+            let mut line = String::new();
+            let _ = std::io::BufReader::new(out).read_line(&mut line);
+            let _ = tx.send(line);
+        });
+        if rx.recv_timeout(Duration::from_secs(30)).as_deref() != Ok("ALLOW\n") {
+            return Err("approval_required");
+        }
+        lease.check()?;
+        Ok(lease)
+    }
+    pub fn check(&mut self) -> Result<()> {
+        if let Some(child) = &mut self.indicator {
+            if !matches!(child.try_wait(), Ok(None)) {
+                return Err("revoked");
+            }
+        }
+        Ok(())
+    }
+}
+impl Drop for Lease {
+    fn drop(&mut self) {
+        if let Some(mut c) = self.indicator.take() {
+            drop(c.stdin.take());
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+    }
+}
+struct Prompt {
+    title: String,
+    device: String,
+    active: bool,
+    ended: mpsc::Receiver<()>,
+    start: Instant,
+}
+impl eframe::App for Prompt {
+    fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        if self.ended.try_recv().is_ok() || (!self.active && self.start.elapsed().as_secs() >= 29) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
+        ctx.request_repaint_after(Duration::from_millis(100));
+        egui::CentralPanel::default().show(ctx, |ui| {
+            ui.heading(if self.active {
+                "Camera authorized · capture or processing"
+            } else {
+                "Allow one camera request?"
+            });
+            ui.strong(&self.title);
+            ui.label("Caller identity unverified · No keyboard or mouse control");
+            egui::ScrollArea::vertical().max_height(68.).show(ui, |ui| {
+                ui.label(&self.device);
+            });
+            ui.separator();
+            ui.horizontal(|ui| {
+                if ui
+                    .add(
+                        egui::Button::new(if self.active { "STOP REQUEST" } else { "Deny" })
+                            .fill(egui::Color32::from_rgb(157, 36, 49)),
+                    )
+                    .clicked()
+                {
+                    std::process::exit(0)
+                }
+                if !self.active && ui.button("Allow once").clicked() {
+                    self.active = true;
+                    println!("ALLOW");
+                    let _ = std::io::stdout().flush();
+                }
+            });
+            ui.label(if self.active {
+                "Stop requests cancellation at the next checkpoint."
+            } else {
+                "No response denies access after 30 seconds."
+            });
+        });
+    }
+}
+pub fn indicator() -> Result<()> {
+    let mut line = String::new();
+    std::io::stdin()
+        .read_line(&mut line)
+        .map_err(|_| "request")?;
+    let [title, device]: [String; 2] = serde_json::from_str(&line).map_err(|_| "request")?;
+    let (tx, ended) = mpsc::channel();
+    thread::spawn(move || {
+        let _ = std::io::stdin().read(&mut [0]);
+        let _ = tx.send(());
+    });
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([520., 250.])
+            .with_always_on_top()
+            .with_minimize_button(false),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "AgentWebCam · Camera request",
+        options,
+        Box::new(move |_| {
+            Ok(Box::new(Prompt {
+                title,
+                device,
+                active: false,
+                ended,
+                start: Instant::now(),
+            }))
+        }),
+    )
+    .map_err(|_| "graphics")
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn exclusivity_and_recovery() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("lease");
+        let a = lock(p.clone()).unwrap();
+        assert_eq!(lock(p.clone()).unwrap_err(), "busy");
+        drop(a);
+        assert!(lock(p).is_ok());
+    }
+}

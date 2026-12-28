@@ -2,10 +2,10 @@ Unicode true
 RequestExecutionLevel user
 !include "x64.nsh"
 !include "LogicLib.nsh"
-Name "AgentWebCam 0.2.0-alpha.2"
-OutFile "AgentWebCamSetup-v0.2.0-alpha.2-win-x64.exe"
-InstallDir "$LOCALAPPDATA\Programs\AgentWebCam\0.2.0-alpha.2"
-!define KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\AgentWebCam-0.2.0-alpha.2"
+Name "AgentWebCam 0.2.0-alpha.3"
+OutFile "AgentWebCamSetup-v0.2.0-alpha.3-win-x64.exe"
+InstallDir "$LOCALAPPDATA\Programs\AgentWebCam\0.2.0-alpha.3"
+!define KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\AgentWebCam-0.2.0-alpha.3"
 SetCompressor /SOLID lzma
 SetCompressorDictSize 8
 Page instfiles
@@ -16,7 +16,7 @@ Function .onInit
     SetErrorLevel 50
     Abort
   ${EndIf}
-  StrCpy $INSTDIR "$LOCALAPPDATA\Programs\AgentWebCam\0.2.0-alpha.2"
+  StrCpy $INSTDIR "$LOCALAPPDATA\Programs\AgentWebCam\0.2.0-alpha.3"
   IfFileExists "$INSTDIR\*.*" 0 +4
   MessageBox MB_OK "This version already exists. Remove it before installing again." /SD IDOK
   SetErrorLevel 1638
@@ -44,23 +44,23 @@ Section
   File "payload\libgallium_wgl.dll"
   SetOutPath "$INSTDIR"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
-  CreateDirectory "$SMPROGRAMS\AgentWebCam Alpha 2"
+  CreateDirectory "$SMPROGRAMS\AgentWebCam Alpha 3"
   SetOutPath "$DOCUMENTS"
-  CreateShortCut "$SMPROGRAMS\AgentWebCam Alpha 2\AgentWebCam.lnk" "$INSTDIR\agentwebcam.exe" "gui"
-  CreateShortCut "$SMPROGRAMS\AgentWebCam Alpha 2\Software graphics.lnk" "$INSTDIR\software\agentwebcam.exe" "gui"
-  CreateShortCut "$SMPROGRAMS\AgentWebCam Alpha 2\Camera-free demo.lnk" "$INSTDIR\software\agentwebcam.exe" "gui --demo"
-  WriteRegStr HKCU "${KEY}" "DisplayName" "AgentWebCam 0.2.0-alpha.2"
-  WriteRegStr HKCU "${KEY}" "DisplayVersion" "0.2.0-alpha.2"
+  CreateShortCut "$SMPROGRAMS\AgentWebCam Alpha 3\AgentWebCam.lnk" "$INSTDIR\agentwebcam.exe" "gui"
+  CreateShortCut "$SMPROGRAMS\AgentWebCam Alpha 3\Software graphics.lnk" "$INSTDIR\software\agentwebcam.exe" "gui"
+  CreateShortCut "$SMPROGRAMS\AgentWebCam Alpha 3\Camera-free demo.lnk" "$INSTDIR\software\agentwebcam.exe" "gui --demo"
+  WriteRegStr HKCU "${KEY}" "DisplayName" "AgentWebCam 0.2.0-alpha.3"
+  WriteRegStr HKCU "${KEY}" "DisplayVersion" "0.2.0-alpha.3"
   WriteRegStr HKCU "${KEY}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "${KEY}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
   WriteRegStr HKCU "${KEY}" "QuietUninstallString" '"$INSTDIR\Uninstall.exe" /S'
 SectionEnd
 Section "Uninstall"
   SetShellVarContext current
-  Delete "$SMPROGRAMS\AgentWebCam Alpha 2\AgentWebCam.lnk"
-  Delete "$SMPROGRAMS\AgentWebCam Alpha 2\Software graphics.lnk"
-  Delete "$SMPROGRAMS\AgentWebCam Alpha 2\Camera-free demo.lnk"
-  RMDir "$SMPROGRAMS\AgentWebCam Alpha 2"
+  Delete "$SMPROGRAMS\AgentWebCam Alpha 3\AgentWebCam.lnk"
+  Delete "$SMPROGRAMS\AgentWebCam Alpha 3\Software graphics.lnk"
+  Delete "$SMPROGRAMS\AgentWebCam Alpha 3\Camera-free demo.lnk"
+  RMDir "$SMPROGRAMS\AgentWebCam Alpha 3"
   Delete "$INSTDIR\software\agentwebcam.exe"
   Delete "$INSTDIR\software\d3d10warp.dll"
   Delete "$INSTDIR\software\dxil.dll"

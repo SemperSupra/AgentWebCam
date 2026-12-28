@@ -15,11 +15,13 @@ struct Request {
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 struct Recording {
     camera_id: String,
+    #[schemars(range(min = 1, max = 10))]
     seconds: u32,
 }
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 struct Sequence {
     camera_id: String,
+    #[schemars(range(min = 2, max = 5))]
     count: u32,
 }
 #[derive(Clone)]
@@ -29,6 +31,12 @@ fn fail(code: &'static str) -> CallToolResult {
 }
 #[tool_router(server_handler)]
 impl Server {
+    #[tool(
+        description = "Discover dependency presence, bounds and local consent requirements without opening a camera."
+    )]
+    async fn camera_capabilities(&self) -> std::result::Result<CallToolResult, ErrorData> {
+        Ok(CallToolResult::structured(envelope(Ok(health::report()))))
+    }
     #[tool(description = "List local devices. Use an exact id from this host.")]
     async fn list_cameras(&self) -> std::result::Result<CallToolResult, ErrorData> {
         Ok(tokio::task::spawn_blocking(|| match list() {
@@ -45,9 +53,11 @@ impl Server {
     ) -> std::result::Result<CallToolResult, ErrorData> {
         let result=tokio::task::spawn_blocking(move||->Result<_>{
  let _guard=OWNER.try_lock().map_err(|_|"busy")?;
+ let mut lease=session::Lease::request(&req.camera_id,"MCP","Return PNG to client")?;
  let im=source(&req.camera_id)?()?;
  let bytes=media::png(&im)?;
  media::verify(&bytes,&im)?;
+ lease.check()?;
  let report=envelope(Ok(json!({"camera":req.camera_id,"width":im.w,"height":im.h,"signal":"unknown","black":im.rgb.iter().all(|&b|b<5),"processing_ms":im.received.elapsed().as_millis()})));
  Ok(CallToolResult::success(vec![ContentBlock::text(report.to_string()),ContentBlock::image(base64::engine::general_purpose::STANDARD.encode(bytes),"image/png")]))
  }).await.unwrap_or(Err("worker"));
@@ -65,12 +75,18 @@ impl Server {
                 return Err("invalid_count");
             }
             let _guard = OWNER.try_lock().map_err(|_| "busy")?;
+            let mut lease = session::Lease::request(
+                &req.camera_id,
+                "MCP",
+                &format!("Return {} PNGs to client", req.count),
+            )?;
             let mut next = source(&req.camera_id)?;
             let mut blocks = Vec::new();
             for i in 0..req.count {
                 if i > 0 {
                     std::thread::sleep(Duration::from_millis(250))
                 }
+                lease.check()?;
                 let im = next()?;
                 let bytes = media::png(&im)?;
                 media::verify(&bytes, &im)?;
@@ -79,6 +95,7 @@ impl Server {
                     "image/png",
                 ));
             }
+            lease.check()?;
             Ok(CallToolResult::success(blocks))
         })
         .await
@@ -109,6 +126,7 @@ impl Server {
                 &dir.join(format!("clip-{t}.mp4")),
                 req.seconds,
                 &req.camera_id,
+                "MCP",
             )
         })
         .await
