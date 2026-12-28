@@ -12,6 +12,16 @@ static OWNER: Mutex<()> = Mutex::new(());
 struct Request {
     camera_id: String,
 }
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+struct Recording {
+    camera_id: String,
+    seconds: u32,
+}
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+struct Sequence {
+    camera_id: String,
+    count: u32,
+}
 #[derive(Clone)]
 struct Server;
 fn fail(code: &'static str) -> CallToolResult {
@@ -42,6 +52,71 @@ impl Server {
  Ok(CallToolResult::success(vec![ContentBlock::text(report.to_string()),ContentBlock::image(base64::engine::general_purpose::STANDARD.encode(bytes),"image/png")]))
  }).await.unwrap_or(Err("worker"));
         Ok(result.unwrap_or_else(fail))
+    }
+    #[tool(
+        description = "Capture 2 to 5 PNG frames at 250 ms intervals on a single local session."
+    )]
+    async fn capture_sequence(
+        &self,
+        Parameters(req): Parameters<Sequence>,
+    ) -> std::result::Result<CallToolResult, ErrorData> {
+        let result = tokio::task::spawn_blocking(move || -> Result<_> {
+            if !(2..=5).contains(&req.count) {
+                return Err("invalid_count");
+            }
+            let _guard = OWNER.try_lock().map_err(|_| "busy")?;
+            let mut next = source(&req.camera_id)?;
+            let mut blocks = Vec::new();
+            for i in 0..req.count {
+                if i > 0 {
+                    std::thread::sleep(Duration::from_millis(250))
+                }
+                let im = next()?;
+                let bytes = media::png(&im)?;
+                media::verify(&bytes, &im)?;
+                blocks.push(ContentBlock::image(
+                    base64::engine::general_purpose::STANDARD.encode(bytes),
+                    "image/png",
+                ));
+            }
+            Ok(CallToolResult::success(blocks))
+        })
+        .await
+        .unwrap_or(Err("worker"));
+        Ok(result.unwrap_or_else(fail))
+    }
+    #[tool(
+        description = "Record 1 to 10 seconds locally. Requires operator-set AGENTWEBCAM_RECORD_DIR and FFmpeg."
+    )]
+    async fn record_video(
+        &self,
+        Parameters(req): Parameters<Recording>,
+    ) -> std::result::Result<CallToolResult, ErrorData> {
+        let result = tokio::task::spawn_blocking(move || -> Result<_> {
+            if !(1..=10).contains(&req.seconds) {
+                return Err("invalid_duration");
+            }
+            let dir = std::env::var_os("AGENTWEBCAM_RECORD_DIR")
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute() && p.is_dir())
+                .ok_or("recording_disabled")?;
+            let _guard = OWNER.try_lock().map_err(|_| "busy")?;
+            let t = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos();
+            media::capture(
+                &dir.join(format!("clip-{t}.mp4")),
+                req.seconds,
+                &req.camera_id,
+            )
+        })
+        .await
+        .unwrap_or(Err("worker"));
+        Ok(match result {
+            Ok(data) => CallToolResult::structured(envelope(Ok(data))),
+            Err(e) => fail(e),
+        })
     }
 }
 #[tokio::main]

@@ -1,4 +1,5 @@
 mod media;
+mod operator;
 mod server;
 use cameras::{Device, Error, PixelFormat, StreamConfig};
 use clap::{Parser, Subcommand};
@@ -20,6 +21,11 @@ struct App {
 }
 #[derive(Subcommand)]
 enum Action {
+    /// Open the operator window. Demo never touches a camera.
+    Gui {
+        #[arg(long)]
+        demo: bool,
+    },
     /// List OS device IDs. Re-list after any connection change.
     List,
     /// Save one verified PNG from an explicit device ID.
@@ -182,7 +188,7 @@ fn run(a: Action) -> Result<Value> {
         Action::SelfTest { output, video } => {
             media::save(&output, u32::from(video), None, pattern())
         }
-        Action::Mcp => unreachable!(),
+        Action::Gui { .. } | Action::Mcp => unreachable!(),
     }
 }
 fn envelope(v: Result<Value>) -> Value {
@@ -195,6 +201,13 @@ fn envelope(v: Result<Value>) -> Value {
 }
 fn main() {
     let args = App::parse();
+    if let Action::Gui { demo } = args.command {
+        if let Err(e) = operator::start(demo) {
+            eprintln!("{e}");
+            std::process::exit(1)
+        }
+        return;
+    }
     if matches!(args.command, Action::Mcp) {
         if server::start().is_err() {
             std::process::exit(1)
