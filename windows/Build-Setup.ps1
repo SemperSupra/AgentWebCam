@@ -19,7 +19,7 @@ cargo tree --manifest-path "$PSScriptRoot\..\rust\Cargo.toml" --locked --edges n
 if ($LASTEXITCODE) {throw 'Dependency list failed'}
 7z e $media '-r' 'ffmpeg.exe' 'ffprobe.exe' 'LICENSE.txt' "-o$($p.FullName)" -y | Out-Null
 if ($LASTEXITCODE) {throw 'Media extraction failed'}
-7z e $mesa 'x64/opengl32.dll' 'x64/libgallium_wgl.dll' "-o$($p.FullName)" -y | Out-Null
+7z e $mesa 'x64/d3d10warp.dll' 'x64/dxil.dll' 'x64/libEGL.dll' 'x64/libGLESv2.dll' 'x64/opengl32.dll' 'x64/libgallium_wgl.dll' "-o$($p.FullName)" -y | Out-Null
 if ($LASTEXITCODE) {throw 'Graphics extraction failed'}
 $compiler="${env:ProgramFiles(x86)}\NSIS\makensis.exe"
 if (!(Test-Path $compiler)) {$compiler=(Get-Command makensis.exe).Source}
