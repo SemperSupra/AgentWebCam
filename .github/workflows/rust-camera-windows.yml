@@ -34,3 +34,22 @@ jobs:
           $again = .\agentwebcam.exe self-test --output test.png | ConvertFrom-Json
           if ($LASTEXITCODE -ne 1 -or $again.error -ne 'exists' -or (Get-FileHash test.png).Hash -ne $before) { throw 'Overwrite gate failed' }
           exit 0
+      - name: Native demo window and graceful close
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'camera-smoke'
+          $exe = Join-Path $dir 'agentwebcam.exe'
+          $app = Start-Process -FilePath $exe -ArgumentList 'gui','--demo' -WorkingDirectory $dir -WindowStyle Hidden -PassThru
+          try {
+            for ($n=0; $n -lt 60; $n++) {
+              Start-Sleep -Milliseconds 250
+              $app.Refresh()
+              if ($app.HasExited) { throw "Demo exited early ($($app.ExitCode))" }
+              if ($app.MainWindowTitle -eq 'AgentWebCam' -and $app.Responding) { break }
+            }
+            if ($app.MainWindowTitle -ne 'AgentWebCam' -or !$app.Responding) { throw 'No responsive demo window' }
+            Start-Sleep -Seconds 2
+            if (!$app.CloseMainWindow() -or !$app.WaitForExit(10000) -or $app.ExitCode -ne 0) { throw 'Demo shutdown failed' }
+          } finally {
+            if (!$app.HasExited) { $app.Kill() }
+          }
