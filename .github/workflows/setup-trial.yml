@@ -20,9 +20,9 @@ jobs:
             if ($LASTEXITCODE) { throw 'NSIS unavailable' }
           }
           rustup update stable --no-self-update
-          cargo +stable build --locked --manifest-path rust/Cargo.toml
+          cargo +stable build --release --locked --manifest-path rust/Cargo.toml
           if ($LASTEXITCODE) { throw 'Rust build failed' }
-          ./windows/Build-Setup.ps1 -Application rust/target/debug/agentwebcam.exe
+          ./windows/Build-Setup.ps1 -Application rust/target/release/agentwebcam.exe
       - name: Install, isolate, capture, open demo, remove
         shell: powershell
         run: |
@@ -46,3 +46,16 @@ jobs:
           Start-Sleep 3
           if ((Test-Path $dir) -or !(Test-Path clip.mp4)) { throw 'Removal residue or loss' }
           Write-Host 'LIFECYCLE_PASS'
+      - name: Stage tested installer for Foundry inventory
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory dist | Out-Null
+          Copy-Item windows/AgentWebCamSetup-*.exe dist/
+      - name: Foundry non-promoting trust bundle
+        uses: SemperSupra/windows-package-foundry/actions/release-trust@923d004bec24fa4f85bfce13b82701080661c09d
+        with:
+          artifact-root: ${{ github.workspace }}/dist
+          subject-path: ${{ github.workspace }}/dist/AgentWebCamSetup-*.exe
+          output-directory: ${{ github.workspace }}/foundry-trust
+          trust-artifact-name: camera-setup-trial-${{ github.run_id }}
+          attest: 'false'
