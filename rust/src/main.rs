@@ -1,0 +1,224 @@
+mod media;
+mod server;
+use cameras::{Device, Error, PixelFormat, StreamConfig};
+use clap::{Parser, Subcommand};
+use serde_json::{Value, json};
+use std::{
+    path::PathBuf,
+    time::{Duration, Instant},
+};
+type Result<T, E = &'static str> = std::result::Result<T, E>;
+
+#[derive(Parser)]
+#[command(
+    version,
+    about = "Local observation. No default device and no overwrite."
+)]
+struct App {
+    #[command(subcommand)]
+    command: Action,
+}
+#[derive(Subcommand)]
+enum Action {
+    /// List OS device IDs. Re-list after any connection change.
+    List,
+    /// Save one verified PNG from an explicit device ID.
+    Snap {
+        #[arg(long)]
+        camera: String,
+        #[arg(long)]
+        output: PathBuf,
+    },
+    /// Record a short, silent MP4. Requires ffmpeg and ffprobe.
+    Record {
+        #[arg(long)]
+        camera: String,
+        #[arg(long)]
+        output: PathBuf,
+        #[arg(long,default_value_t=2,value_parser=clap::value_parser!(u32).range(1..=10))]
+        seconds: u32,
+    },
+    /// Synthetic pattern, no device access. PNG by default, MP4 with --video.
+    SelfTest {
+        #[arg(long)]
+        output: PathBuf,
+        #[arg(long)]
+        video: bool,
+    },
+    /// Local MCP over stdio. List devices and return PNG snapshots inline.
+    Mcp,
+}
+fn backend(e: Error) -> &'static str {
+    match e {
+        Error::PermissionDenied => "permission_denied",
+        Error::DeviceInUse => "busy",
+        Error::Timeout => "timeout",
+        Error::DeviceNotFound(_) => "unavailable",
+        Error::StreamEnded => "disconnected",
+        _ => "backend_error",
+    }
+}
+fn devices() -> Result<Vec<Device>> {
+    cameras::devices().map_err(backend)
+}
+fn list() -> Result<Value> {
+    Ok(
+        json!({"cameras":devices()?.iter().map(|d|json!({"id":d.id.0,"name":d.name})).collect::<Vec<_>>()}),
+    )
+}
+fn unique<T>(mut iter: impl Iterator<Item = T>) -> Result<T> {
+    let first = iter.next().ok_or("unavailable")?;
+    if iter.next().is_some() {
+        return Err("ambiguous_id");
+    }
+    Ok(first)
+}
+fn open(id: &str) -> Result<cameras::Camera> {
+    if id.trim().is_empty() {
+        return Err("invalid_id");
+    }
+    let d = unique(devices()?.into_iter().filter(|d| d.id.0 == id))?;
+    let caps = cameras::probe(&d).map_err(backend)?;
+    let f = caps
+        .formats
+        .iter()
+        .filter(|f| {
+            matches!(
+                f.pixel_format,
+                PixelFormat::Mjpeg
+                    | PixelFormat::Nv12
+                    | PixelFormat::Yuyv
+                    | PixelFormat::Rgb8
+                    | PixelFormat::Bgra8
+                    | PixelFormat::Rgba8
+            ) && f.resolution.width <= 1920
+                && f.resolution.height <= 1080
+                && f.resolution.width > 0
+                && f.resolution.height > 0
+        })
+        .min_by_key(|f| {
+            (
+                f.resolution.width.abs_diff(1280) + f.resolution.height.abs_diff(720),
+                f.pixel_format != PixelFormat::Mjpeg,
+            )
+        })
+        .ok_or("no_format")?;
+    let config = StreamConfig {
+        resolution: f.resolution,
+        pixel_format: f.pixel_format,
+        framerate: f.framerate_range.max.round().max(1.) as u32,
+    };
+    cameras::open(&d, config).map_err(backend)
+}
+struct Image {
+    w: u32,
+    h: u32,
+    rgb: Vec<u8>,
+    stamp: Duration,
+    received: Instant,
+}
+fn fresh(previous: Duration, current: Duration) -> Result<()> {
+    if current <= previous {
+        Err("stale")
+    } else {
+        Ok(())
+    }
+}
+fn source(id: &str) -> Result<impl FnMut() -> Result<Image>> {
+    let cam = open(id)?;
+    let read =
+        |cam: &cameras::Camera| cameras::next_frame(cam, Duration::from_secs(2)).map_err(backend);
+    let mut stamp = read(&cam)?.timestamp;
+    for _ in 0..3 {
+        stamp = read(&cam)?.timestamp
+    }
+    Ok(move || {
+        let mut frame = read(&cam)?;
+        // Bound draining even on a continuously busy producer.
+        for _ in 0..8 {
+            match cameras::try_next_frame(&cam) {
+                Some(v) => frame = v.map_err(backend)?,
+                None => break,
+            }
+        }
+        let received = Instant::now();
+        fresh(stamp, frame.timestamp)?;
+        stamp = frame.timestamp;
+        let rgb = cameras::to_rgb8(&frame).map_err(backend)?;
+        Ok(Image {
+            w: frame.width,
+            h: frame.height,
+            rgb,
+            stamp,
+            received,
+        })
+    })
+}
+fn pattern() -> impl FnMut() -> Result<Image> {
+    let mut i = 0u64;
+    move || {
+        i += 1;
+        let rgb = (0..160 * 120)
+            .flat_map(|x| [(x % 160) as u8, (x / 160) as u8, (i * 17) as u8])
+            .collect();
+        Ok(Image {
+            w: 160,
+            h: 120,
+            rgb,
+            stamp: Duration::from_millis(i * 100),
+            received: Instant::now(),
+        })
+    }
+}
+fn run(a: Action) -> Result<Value> {
+    match a {
+        Action::List => list(),
+        Action::Snap { camera, output } => media::capture(&output, 0, &camera),
+        Action::Record {
+            camera,
+            output,
+            seconds,
+        } => media::capture(&output, seconds, &camera),
+        Action::SelfTest { output, video } => {
+            media::save(&output, u32::from(video), None, pattern())
+        }
+        Action::Mcp => unreachable!(),
+    }
+}
+fn envelope(v: Result<Value>) -> Value {
+    match v {
+        Ok(data) => json!({"version":1,"ok":true,"data":data}),
+        Err(code) => {
+            json!({"version":1,"ok":false,"error":code,"retry":match code{"exists"=>"choose a new path","permission_denied"=>"check local camera permissions","busy"=>"release the other camera owner","invalid_output"=>"check extension and parent directory",_=>"check source and dependencies, then list again"}})
+        }
+    }
+}
+fn main() {
+    let args = App::parse();
+    if matches!(args.command, Action::Mcp) {
+        if server::start().is_err() {
+            std::process::exit(1)
+        }
+        return;
+    }
+    let v = run(args.command);
+    let failed = v.is_err();
+    println!("{}", envelope(v));
+    if failed {
+        std::process::exit(1)
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn identity() {
+        assert_eq!(unique([1, 1].into_iter()), Err("ambiguous_id"));
+        assert_eq!(unique(std::iter::empty::<u8>()), Err("unavailable"))
+    }
+    #[test]
+    fn timestamps() {
+        assert_eq!(fresh(Duration::ZERO, Duration::ZERO), Err("stale"));
+        assert!(fresh(Duration::from_secs(1), Duration::ZERO).is_err())
+    }
+}

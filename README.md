@@ -1,5 +1,7 @@
 # AgentWebCam CLI
 
+**Rust alpha** — See [the Rust trial](rust/README.md) for the standalone CLI, MCP server and synthetic tests. The instructions below describe the existing Python version.
+
 A command-line tool designed for AI agents (Gemini, Codex, etc.) to capture snapshots and record video from a webcam for automated analysis.
 
 ## Features
