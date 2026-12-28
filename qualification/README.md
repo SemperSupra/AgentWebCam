@@ -31,3 +31,17 @@ Linux SDK 10.0.405, before patch 24 passed and one failed including device mappe
 On clean Windows x64 without Python or a preinstalled .NET runtime, compare the pinned self-contained candidate with the existing draft. List and bind one named device, verify actual size and frame age against a changing marker, save twice, unplug, reject stale media and reconnect without silently changing sources. Test preview contention, permission denial, unwritable destinations, cancellation, short recordings and finalization. Stage beside the destination, decode and check count and duration before replacement. Repeat through human, CLI and agent surfaces. Require stable errors and retry guidance. Verify audio separately. Keep the existing application until these journeys pass. The current Python baseline passed 20 of 21 Linux tests with PortAudio absent. No physical or unattended acceptance.
 
 A camera is view-only. Camera PTZ and target control require separate explicit grants. Consumers must distinguish frame receipt from target acknowledgement.
+
+## Minimal local MCP profile
+
+After the full test run above, in the same disposable checkout:
+
+```sh
+cp "$Q/CameraOnly.cs" src/CameraMcp.Server/Program.cs
+dotnet build src/CameraMcp.Server -m:1
+dotnet publish src/CameraMcp.Server -c Release -r win-x64 --self-contained -p:BundleFFmpeg=false -m:1
+```
+
+This alternate host explicitly registers CameraTools, uses stdio and omits the HTTP host, tunnels, storage operations and background queue. Use a fresh checkout to restore the full server. It retains the upstream device selection behavior, including default selection, so restrict this trial to synthetic or empty hosts.
+
+Linux MCP initialize and tools/list returned 20 tools with the original host and exactly list_cameras, capture_image, capture_video and capture_scene with this profile. On a device-free host list_cameras reported zero, and capture_image with deviceId synthetic-missing-device returned isError true without creating output. Both Windows x64 publishes produced a PE32+ executable with the .NET runtime, about 109 MiB per folder before FFmpeg. These are build checks only. The 214-test result applies to the patched original host, not this reduced profile.
