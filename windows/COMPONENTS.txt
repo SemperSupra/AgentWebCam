@@ -1,0 +1,6 @@
+Internal evaluation only. Unsigned. No catalog promotion.
+AgentWebCam 0.2.0-alpha.2 from SemperSupra/AgentWebCam, Rust sources at 115f1788.
+FFmpeg and ffprobe LGPL 8.1.4-49-gaa9f7a5289. See LICENSE.txt and https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/tag/autobuild-2026-12-27-12-42
+Source https://github.com/FFmpeg/FFmpeg/tree/aa9f7a5289
+Software OpenGL from https://github.com/pal1000/mesa-dist-win/releases/tag/26.0.3
+Mesa license details https://docs.mesa3d.org/license.html
