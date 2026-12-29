@@ -367,9 +367,16 @@ impl Panel {
                 ui.label("Esc stops this preview");
                 ui.collapsing("Diagnostics", |ui| {
                     let h = health::report();
+                    let p = external::policy_report();
                     ui.label(format!(
-                        "FFmpeg present {}\nffprobe present {}\nUpdates manual",
-                        h["ffmpeg_present"], h["ffprobe_present"]
+                        "FFmpeg present: {}\nffprobe present: {}\nLocal only: {}\nCamera policy allowed: {}\nMic policy allowed: {}\nInstall scope: {}\nExternal camera users: {}\nUpdates: manual",
+                        h["ffmpeg_present"],
+                        h["ffprobe_present"],
+                        p["local_only"],
+                        p["camera_policy_allowed"],
+                        p["microphone_policy_allowed"],
+                        p["recommended_install_scope"],
+                        p["external_camera_users"]
                     ));
                 });
             });
