@@ -17,6 +17,16 @@ Function .onInit
     Abort
   ${EndIf}
   StrCpy $INSTDIR "$LOCALAPPDATA\Programs\AgentWebCam\0.2.0-alpha.4"
+  ReadRegStr $0 HKLM "SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\webcam" "Value"
+  ${If} $0 == "Deny"
+    MessageBox MB_ICONEXCLAMATION|MB_YESNO "Windows policy currently disables camera access for apps. Install synthetic/diagnostic tools anyway?" /SD IDYES IDYES +2
+    Abort
+  ${EndIf}
+  ReadRegStr $1 HKCU "Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\webcam" "Value"
+  ${If} $1 == "Deny"
+    MessageBox MB_ICONEXCLAMATION|MB_YESNO "Your user privacy settings currently disable camera access. Install anyway?" /SD IDYES IDYES +2
+    Abort
+  ${EndIf}
   IfFileExists "$INSTDIR\*.*" 0 +4
   MessageBox MB_OK "This version already exists. Remove it before installing again." /SD IDOK
   SetErrorLevel 1638
