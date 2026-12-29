@@ -32,6 +32,11 @@ struct MultiviewPlan {
     #[serde(default)]
     max_mbps: Option<f64>,
 }
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+struct ControlSetRequest {
+    camera_id: String,
+    controls: controls::ControlPatch,
+}
 #[derive(Clone)]
 struct Server;
 fn fail(code: &'static str) -> CallToolResult {
@@ -111,6 +116,38 @@ impl Server {
             .await
             .unwrap_or_else(|_| fail("worker")),
         )
+    }
+    #[tool(
+        description = "Read current hardware camera control values (PTZ, focus, exposure, white balance, image adjustments) without opening a stream."
+    )]
+    async fn get_camera_controls(
+        &self,
+        Parameters(req): Parameters<Request>,
+    ) -> std::result::Result<CallToolResult, ErrorData> {
+        Ok(
+            tokio::task::spawn_blocking(move || match controls::read(&req.camera_id) {
+                Ok(v) => CallToolResult::structured(envelope(Ok(v))),
+                Err(e) => fail(e),
+            })
+            .await
+            .unwrap_or_else(|_| fail("worker")),
+        )
+    }
+    #[tool(
+        description = "Apply requested hardware camera controls (validates against device ranges and requires local human approval)."
+    )]
+    async fn set_camera_controls(
+        &self,
+        Parameters(req): Parameters<ControlSetRequest>,
+    ) -> std::result::Result<CallToolResult, ErrorData> {
+        Ok(tokio::task::spawn_blocking(move || {
+            match controls::set(&req.camera_id, &req.controls, "MCP") {
+                Ok(v) => CallToolResult::structured(envelope(Ok(v))),
+                Err(e) => fail(e),
+            }
+        })
+        .await
+        .unwrap_or_else(|_| fail("worker")))
     }
     #[tool(description = "Return a verified PNG from one explicitly selected camera.")]
     async fn capture_image(
