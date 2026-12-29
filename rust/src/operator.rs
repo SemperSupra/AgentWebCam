@@ -78,7 +78,17 @@ fn stream(id: Option<String>) -> Session {
     });
     Session { tx, latest, task }
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Tab {
+    Preview,
+    Profiles,
+    MultiView,
+    Topology,
+    Controls,
+}
+
 struct Panel {
+    tab: Tab,
     demo: bool,
     choices: Choices,
     selected: Option<usize>,
@@ -92,10 +102,34 @@ struct Panel {
     status: String,
     folder: String,
     black: bool,
+    // Profiles tab state
+    profiles: Vec<vantages::VantageProfile>,
+    profile_name: String,
+    profile_match_format: bool,
+    profile_max_mbps: String,
+    profile_audio: bool,
+    profile_msg: String,
+    // Multi-View tab state
+    mv_selected: Vec<bool>,
+    mv_match_format: bool,
+    mv_max_mbps: String,
+    mv_plan_text: String,
+    mv_busy: bool,
+    mv_task: Option<thread::JoinHandle<Result<String>>>,
+    // Topology & Audio tab state
+    topo_text: String,
+    audio_text: String,
+    topo_task: Option<thread::JoinHandle<Result<(String, String)>>>,
+    // Controls tab state
+    ctrl_cam_idx: Option<usize>,
+    ctrl_caps: Option<Value>,
+    ctrl_vals: Option<Value>,
+    ctrl_msg: String,
 }
 impl Panel {
     fn new(demo: bool) -> Self {
         let mut app = Self {
+            tab: Tab::Preview,
             demo,
             choices: vec![],
             selected: None,
@@ -112,13 +146,59 @@ impl Panel {
                 .display()
                 .to_string(),
             black: false,
+            profiles: vec![],
+            profile_name: String::new(),
+            profile_match_format: true,
+            profile_max_mbps: "280".into(),
+            profile_audio: false,
+            profile_msg: String::new(),
+            mv_selected: vec![],
+            mv_match_format: true,
+            mv_max_mbps: "280".into(),
+            mv_plan_text: String::new(),
+            mv_busy: false,
+            mv_task: None,
+            topo_text: "Click Refresh to inspect USB hub/controller topology.".into(),
+            audio_text: String::new(),
+            topo_task: None,
+            ctrl_cam_idx: None,
+            ctrl_caps: None,
+            ctrl_vals: None,
+            ctrl_msg: String::new(),
         };
         if demo {
             app.session = Some(stream(None))
         } else {
-            app.refresh()
+            app.refresh();
+            app.reload_profiles();
         }
         app
+    }
+    fn reload_profiles(&mut self) {
+        if let Ok(v) = vantages::list_profiles() {
+            self.profiles = v["vantages"]
+                .as_array()
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|item| serde_json::from_value(item.clone()).ok())
+                        .collect()
+                })
+                .unwrap_or_default();
+        }
+    }
+    fn start_topo_refresh(&mut self) {
+        if self.topo_task.is_some() {
+            return;
+        }
+        self.topo_text = "Scanning USB topology & audio endpoints…".into();
+        self.audio_text.clear();
+        self.topo_task = Some(thread::spawn(|| {
+            let topo = topology::probe_topology()?;
+            let tree = topology::format_tree(&topo);
+            let audio = topology::list_all_audio_endpoints()?;
+            let audio_str = serde_json::to_string_pretty(&audio).unwrap_or_default();
+            Ok((tree, audio_str))
+        }));
     }
     fn refresh(&mut self) {
         self.selected = None;
@@ -140,6 +220,10 @@ impl Panel {
         if self.scan.as_ref().is_some_and(|s| s.is_finished()) {
             match self.scan.take().unwrap().join().unwrap_or(Err("worker")) {
                 Ok(list) => {
+                    self.mv_selected = vec![true; list.len()];
+                    if self.ctrl_cam_idx.is_none() && !list.is_empty() {
+                        self.ctrl_cam_idx = Some(0);
+                    }
                     self.choices = list;
                     self.status = if self.choices.is_empty() {
                         "No camera found. Connect a device and rescan."
@@ -149,6 +233,22 @@ impl Panel {
                     .into()
                 }
                 Err(e) => self.status = format!("Scan failed · {e}"),
+            }
+        }
+        if self.topo_task.as_ref().is_some_and(|t| t.is_finished()) {
+            match self.topo_task.take().unwrap().join().unwrap_or(Err("worker")) {
+                Ok((tree, audio)) => {
+                    self.topo_text = tree;
+                    self.audio_text = audio;
+                }
+                Err(e) => self.topo_text = format!("Topology failed · {e}"),
+            }
+        }
+        if self.mv_task.as_ref().is_some_and(|t| t.is_finished()) {
+            self.mv_busy = false;
+            match self.mv_task.take().unwrap().join().unwrap_or(Err("worker")) {
+                Ok(msg) => self.mv_plan_text = msg,
+                Err(e) => self.mv_plan_text = format!("Multi-view failed · {e}"),
             }
         }
         let Some(s) = &self.session else { return };
@@ -280,7 +380,7 @@ impl Panel {
         }
 
         egui::TopBottomPanel::top("title").show(ctx, |ui| {
-            ui.add_space(8.);
+            ui.add_space(6.);
             ui.horizontal(|ui| {
                 ui.heading("AgentWebCam");
                 ui.label(format!(
@@ -290,8 +390,36 @@ impl Panel {
                 ui.separator();
                 ui.label(RichText::new(mode).color(accent));
             });
-            ui.add_space(8.);
+            ui.add_space(4.);
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut self.tab, Tab::Preview, "Preview");
+                if !self.demo {
+                    ui.selectable_value(&mut self.tab, Tab::Profiles, "Profiles");
+                    ui.selectable_value(&mut self.tab, Tab::MultiView, "Multi-View");
+                    if ui
+                        .selectable_label(self.tab == Tab::Topology, "Topology & Audio")
+                        .clicked()
+                    {
+                        self.tab = Tab::Topology;
+                        if self.topo_text.starts_with("Click Refresh") {
+                            self.start_topo_refresh();
+                        }
+                    }
+                    ui.selectable_value(&mut self.tab, Tab::Controls, "Controls");
+                }
+            });
+            ui.add_space(4.);
         });
+        if self.tab != Tab::Preview {
+            egui::CentralPanel::default().show(ctx, |ui| match self.tab {
+                Tab::Profiles => self.draw_profiles(ui),
+                Tab::MultiView => self.draw_multiview(ui),
+                Tab::Topology => self.draw_topology(ui),
+                Tab::Controls => self.draw_controls(ui),
+                Tab::Preview => {}
+            });
+            return;
+        }
         egui::SidePanel::left("controls")
             .exact_width(255.)
             .show(ctx, |ui| {
@@ -409,6 +537,260 @@ impl Panel {
                     "No current frame"
                 });
             });
+        });
+    }
+}
+impl Panel {
+    fn draw_profiles(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Vantage Profiles (CRUD)");
+        ui.label("Named profiles survive USB port moves via VID/PID matching.");
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.label("Name:");
+            ui.text_edit_singleline(&mut self.profile_name);
+            ui.checkbox(&mut self.profile_match_format, "Match format");
+            ui.label("Max Mbps:");
+            ui.add(egui::TextEdit::singleline(&mut self.profile_max_mbps).desired_width(60.));
+            ui.checkbox(&mut self.profile_audio, "Audio");
+            if ui.button("Save from checked cameras").clicked() {
+                let cams: Vec<String> = self
+                    .choices
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| self.mv_selected.get(*i).copied().unwrap_or(false))
+                    .map(|(_, (id, _))| id.clone())
+                    .collect();
+                let max_mbps = self.profile_max_mbps.trim().parse::<f64>().ok();
+                let res = vantages::save_profile(vantages::VantageProfile {
+                    name: self.profile_name.clone(),
+                    cameras: cams,
+                    match_format: self.profile_match_format,
+                    max_mbps,
+                    audio_enabled: self.profile_audio,
+                    audio_device: None,
+                    controls: std::collections::BTreeMap::new(),
+                });
+                match res {
+                    Ok(_) => {
+                        self.profile_msg = format!("Saved profile '{}'", self.profile_name.trim());
+                        self.reload_profiles();
+                    }
+                    Err(e) => self.profile_msg = format!("Save failed · {e}"),
+                }
+            }
+            if ui.button("Refresh").clicked() {
+                self.reload_profiles();
+            }
+        });
+        ui.horizontal(|ui| {
+            let labels = session::friendly_labels(&self.choices);
+            for (i, label) in labels.iter().enumerate() {
+                if let Some(flag) = self.mv_selected.get_mut(i) {
+                    ui.checkbox(flag, label);
+                }
+            }
+        });
+        if !self.profile_msg.is_empty() {
+            ui.strong(&self.profile_msg);
+        }
+        ui.separator();
+        let mut to_remove: Option<String> = None;
+        let mut to_activate: Option<String> = None;
+        let mut to_load: Option<vantages::VantageProfile> = None;
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            if self.profiles.is_empty() {
+                ui.label("No saved profiles yet. Check cameras above, enter a name, and click Save.");
+            }
+            for p in &self.profiles {
+                ui.group(|ui| {
+                    ui.horizontal(|ui| {
+                        ui.strong(&p.name);
+                        ui.label(format!(
+                            "· {} camera(s) · match={} · max_mbps={:?} · audio={}",
+                            p.cameras.len(),
+                            p.match_format,
+                            p.max_mbps,
+                            p.audio_enabled
+                        ));
+                        if ui.button("Activate").clicked() {
+                            to_activate = Some(p.name.clone());
+                        }
+                        if ui.button("Load to editor").clicked() {
+                            to_load = Some(p.clone());
+                        }
+                        if ui.button("Delete").clicked() {
+                            to_remove = Some(p.name.clone());
+                        }
+                    });
+                });
+            }
+        });
+        if let Some(p) = to_load {
+            self.profile_name = p.name;
+            self.profile_match_format = p.match_format;
+            self.profile_max_mbps = p.max_mbps.map(|m| m.to_string()).unwrap_or_default();
+            self.profile_audio = p.audio_enabled;
+            self.profile_msg = "Loaded into editor — modify and click Save to update.".into();
+        }
+        if let Some(name) = to_activate {
+            match vantages::activate_profile(&name) {
+                Ok(v) => {
+                    self.profile_msg = format!(
+                        "Activated '{name}' — {} Mbps (usb2={}, usb3={})",
+                        v["plan"]["total_estimated_mbps"],
+                        v["plan"]["usb2_compatible"],
+                        v["plan"]["usb3_compatible"]
+                    );
+                }
+                Err(e) => self.profile_msg = format!("Activate failed · {e}"),
+            }
+        }
+        if let Some(name) = to_remove {
+            match vantages::remove_profile(&name) {
+                Ok(_) => {
+                    self.profile_msg = format!("Deleted profile '{name}'");
+                    self.reload_profiles();
+                }
+                Err(e) => self.profile_msg = format!("Delete failed · {e}"),
+            }
+        }
+    }
+
+    fn draw_multiview(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Multi-View (Matched & Independent Modes)");
+        ui.label("Select cameras below to inspect the USB bandwidth plan or capture a synced side-by-side PNG.");
+        ui.separator();
+        let labels = session::friendly_labels(&self.choices);
+        ui.horizontal(|ui| {
+            for (i, label) in labels.iter().enumerate() {
+                if let Some(flag) = self.mv_selected.get_mut(i) {
+                    ui.checkbox(flag, label);
+                }
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut self.mv_match_format, "Match common format");
+            ui.label("Max Mbps:");
+            ui.add(egui::TextEdit::singleline(&mut self.mv_max_mbps).desired_width(70.));
+            let selected_ids: Vec<String> = self
+                .choices
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| self.mv_selected.get(*i).copied().unwrap_or(false))
+                .map(|(_, (id, _))| id.clone())
+                .collect();
+            let can_run = !self.mv_busy && !selected_ids.is_empty();
+            if ui.add_enabled(can_run, egui::Button::new("Plan (Read-only)")).clicked() {
+                let ids = selected_ids.clone();
+                let match_fmt = self.mv_match_format;
+                let max_mbps = self.mv_max_mbps.trim().parse::<f64>().ok();
+                self.mv_busy = true;
+                self.mv_plan_text = "Negotiating multi-view plan…".into();
+                self.mv_task = Some(thread::spawn(move || {
+                    let v = multiview::plan(&ids, match_fmt, None, max_mbps)?;
+                    Ok(serde_json::to_string_pretty(&v).unwrap_or_default())
+                }));
+            }
+            if ui
+                .add_enabled(can_run, egui::Button::new("Capture Synced PNG"))
+                .clicked()
+            {
+                let match_fmt = self.mv_match_format;
+                let max_mbps = self.mv_max_mbps.trim().parse::<f64>().ok();
+                let t = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_nanos();
+                let out_path = PathBuf::from(&self.folder).join(format!("multiview-{t}.png"));
+                self.mv_busy = true;
+                self.mv_plan_text = "Waiting for local consent & capturing…".into();
+                self.mv_task = Some(thread::spawn(move || {
+                    let v = multiview::capture_multiview(&selected_ids, match_fmt, None, max_mbps, &out_path)?;
+                    Ok(serde_json::to_string_pretty(&v).unwrap_or_default())
+                }));
+            }
+        });
+        ui.separator();
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            ui.monospace(&self.mv_plan_text);
+        });
+    }
+
+    fn draw_topology(&mut self, ui: &mut egui::Ui) {
+        ui.heading("USB Topology, Chained Hubs & Audio Pairing");
+        if ui.button("Refresh").clicked() {
+            self.start_topo_refresh();
+        }
+        ui.separator();
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            ui.strong("USB Tree");
+            ui.monospace(&self.topo_text);
+            if !self.audio_text.is_empty() {
+                ui.separator();
+                ui.strong("All Audio Endpoints (Standalone & Paired)");
+                ui.monospace(&self.audio_text);
+            }
+        });
+    }
+
+    fn draw_controls(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Hardware Camera Controls (PTZ, Focus, Exposure)");
+        let labels = session::friendly_labels(&self.choices);
+        ui.horizontal(|ui| {
+            egui::ComboBox::from_id_salt("ctrl_cam")
+                .selected_text(
+                    self.ctrl_cam_idx
+                        .and_then(|i| labels.get(i))
+                        .map(|s| s.as_str())
+                        .unwrap_or("Choose camera"),
+                )
+                .show_ui(ui, |ui| {
+                    for (i, label) in labels.iter().enumerate() {
+                        ui.selectable_value(&mut self.ctrl_cam_idx, Some(i), label);
+                    }
+                });
+            if ui.button("Read current").clicked() {
+                if let Some((id, _)) = self.ctrl_cam_idx.and_then(|i| self.choices.get(i)) {
+                    match (probe_capabilities(id), controls::read(id)) {
+                        (Ok(caps), Ok(vals)) => {
+                            self.ctrl_caps = Some(caps["controls"].clone());
+                            self.ctrl_vals = Some(vals["controls"].clone());
+                            self.ctrl_msg = "Read current hardware controls.".into();
+                        }
+                        (Err(e), _) | (_, Err(e)) => {
+                            self.ctrl_msg = format!("Read failed · {e}");
+                        }
+                    }
+                }
+            }
+            if ui.button("Reset to defaults (consented)").clicked() {
+                if let Some((id, _)) = self.ctrl_cam_idx.and_then(|i| self.choices.get(i)) {
+                    match controls::reset(id, "GUI") {
+                        Ok(vals) => {
+                            self.ctrl_vals = Some(vals["controls"].clone());
+                            self.ctrl_msg = "Reset to device defaults.".into();
+                        }
+                        Err(e) => self.ctrl_msg = format!("Reset failed · {e}"),
+                    }
+                }
+            }
+        });
+        if !self.ctrl_msg.is_empty() {
+            ui.strong(&self.ctrl_msg);
+        }
+        ui.separator();
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            if let Some(vals) = &self.ctrl_vals {
+                ui.strong("Current Values");
+                ui.monospace(serde_json::to_string_pretty(vals).unwrap_or_default());
+            } else {
+                ui.label("Click 'Read current' to inspect supported ranges and live values.");
+            }
+            if let Some(caps) = &self.ctrl_caps {
+                ui.separator();
+                ui.strong("Supported Ranges");
+                ui.monospace(serde_json::to_string_pretty(caps).unwrap_or_default());
+            }
         });
     }
 }
