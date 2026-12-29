@@ -2,7 +2,6 @@ mod audio;
 mod controls;
 mod events;
 mod health;
-#[allow(dead_code)]
 mod lease_sm;
 mod media;
 mod multiview;
@@ -11,6 +10,7 @@ mod server;
 mod session;
 mod topology;
 mod vantages;
+mod win_os;
 use cameras::{Device, Error, PixelFormat, StreamConfig};
 use clap::{Parser, Subcommand};
 use serde_json::{Value, json};
