@@ -88,6 +88,19 @@ impl Server {
             .unwrap_or_else(|_| fail("worker")),
         )
     }
+    #[tool(
+        description = "Inspect read-only USB hub, chained-hub depth, root-hub sharing, and host-controller topology for attached cameras."
+    )]
+    async fn usb_topology(&self) -> std::result::Result<CallToolResult, ErrorData> {
+        Ok(
+            tokio::task::spawn_blocking(|| match topology::probe_topology() {
+                Ok(v) => CallToolResult::structured(envelope(Ok(v))),
+                Err(e) => fail(e),
+            })
+            .await
+            .unwrap_or_else(|_| fail("worker")),
+        )
+    }
     #[tool(description = "Return a verified PNG from one explicitly selected camera.")]
     async fn capture_image(
         &self,

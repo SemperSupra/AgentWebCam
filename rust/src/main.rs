@@ -4,6 +4,7 @@ mod multiview;
 mod operator;
 mod server;
 mod session;
+mod topology;
 use cameras::{Device, Error, PixelFormat, StreamConfig};
 use clap::{Parser, Subcommand};
 use serde_json::{Value, json};
@@ -35,6 +36,12 @@ enum Action {
     },
     /// List OS device IDs. Re-list after any connection change.
     List,
+    /// Show read-only USB hub/controller topology for attached cameras.
+    Topology {
+        /// Print a human-friendly indented tree instead of JSON.
+        #[arg(long)]
+        tree: bool,
+    },
     /// Probe full read-only format capabilities for an explicit device ID without opening a stream.
     Capabilities {
         #[arg(long)]
@@ -287,6 +294,7 @@ fn run(a: Action) -> Result<Value> {
         Action::Doctor => Ok(health::report()),
         Action::Indicator => unreachable!(),
         Action::List => list(),
+        Action::Topology { tree: _ } => topology::probe_topology(),
         Action::Capabilities { camera } => probe_capabilities(&camera),
         Action::Multiview {
             cameras,
@@ -337,6 +345,18 @@ fn main() {
             std::process::exit(1)
         }
         return;
+    }
+    if matches!(args.command, Action::Topology { tree: true }) {
+        match topology::probe_topology() {
+            Ok(report) => {
+                print!("{}", topology::format_tree(&report));
+                return;
+            }
+            Err(e) => {
+                println!("{}", envelope(Err(e)));
+                std::process::exit(1);
+            }
+        }
     }
     let v = run(args.command);
     let failed = v.is_err();
