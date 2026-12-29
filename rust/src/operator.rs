@@ -307,14 +307,9 @@ impl Panel {
         if !self.ready() {
             return;
         }
-        let t = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        let path = PathBuf::from(&self.folder).join(format!(
-            "{}-{t}.{}",
+        let path = PathBuf::from(&self.folder).join(naming::artifact_filename(
             if self.demo { "demo" } else { "capture" },
-            if video { "mp4" } else { "png" }
+            if video { "mp4" } else { "png" },
         ));
         if self
             .session
@@ -697,11 +692,8 @@ impl Panel {
             {
                 let match_fmt = self.mv_match_format;
                 let max_mbps = self.mv_max_mbps.trim().parse::<f64>().ok();
-                let t = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_nanos();
-                let out_path = PathBuf::from(&self.folder).join(format!("multiview-{t}.png"));
+                let out_path = PathBuf::from(&self.folder)
+                    .join(naming::artifact_filename("multiview", "png"));
                 self.mv_busy = true;
                 self.mv_plan_text = "Waiting for local consent & capturing…".into();
                 self.mv_task = Some(thread::spawn(move || {

@@ -267,12 +267,8 @@ impl Server {
                 .filter(|p| p.is_absolute() && p.is_dir())
                 .ok_or("recording_disabled")?;
             let _guard = OWNER.try_lock().map_err(|_| "busy")?;
-            let t = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos();
             media::capture(
-                &dir.join(format!("clip-{t}.mp4")),
+                &dir.join(naming::artifact_filename("clip", "mp4")),
                 req.seconds,
                 &req.camera_id,
                 "MCP",
