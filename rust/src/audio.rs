@@ -96,6 +96,96 @@ pub fn spawn_audio_capture(
     Err("audio_unavailable")
 }
 
+/// Records standalone audio (no camera required) into a `.wav` file with explicit local consent.
+pub fn record_standalone(device_name: &str, seconds: u32, output: &std::path::Path) -> Result<Value> {
+    let dev = device_name.trim();
+    if dev.is_empty() {
+        return Err("audio_unavailable");
+    }
+    if output.extension().and_then(|s| s.to_str()) != Some("wav") {
+        return Err("invalid_output");
+    }
+    if output.try_exists().map_err(|_| "invalid_output")? {
+        return Err("exists");
+    }
+    let dir = output
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(std::path::Path::new("."));
+    if !dir.is_dir() {
+        return Err("invalid_output");
+    }
+    let op = format!("Record {seconds}s AUDIO ONLY ({dev})");
+    let mut lease = session::Lease::request_audio(dev, "CLI", &op)?;
+    let tmp = tempfile::tempdir_in(dir).map_err(|_| "invalid_output")?;
+    let job = win_os::ChildJob::new().ok();
+    let mut child = spawn_audio_capture(dev, seconds, tmp.path())?;
+    if let Some(ref j) = job {
+        let _ = j.assign(&child);
+    }
+    events::emit(
+        "audio_recording_started",
+        json!({"device": dev, "seconds": seconds, "standalone": true}),
+    );
+    let start = Instant::now();
+    let timeout = Duration::from_secs((seconds as u64 + 10).max(15));
+    let mut last_hb = Instant::now();
+    loop {
+        if let Err(e) = lease.check() {
+            let _ = child.kill();
+            let _ = child.wait();
+            events::emit("revoked", json!({"during": "audio_record"}));
+            return Err(e);
+        }
+        match child.try_wait().map_err(|_| "audio_unavailable")? {
+            Some(status) => {
+                if !status.success() {
+                    return Err("audio_unavailable");
+                }
+                break;
+            }
+            None => {
+                if start.elapsed() >= timeout {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err("encode_timeout");
+                }
+                if last_hb.elapsed() >= Duration::from_secs(1) {
+                    last_hb = Instant::now();
+                    events::emit(
+                        "audio_heartbeat",
+                        json!({"elapsed_ms": start.elapsed().as_millis()}),
+                    );
+                }
+                std::thread::sleep(Duration::from_millis(200));
+            }
+        }
+    }
+    let wav = tmp.path().join("candidate-audio.wav");
+    if !wav.is_file() {
+        return Err("audio_unavailable");
+    }
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&wav)
+        .and_then(|f| f.sync_all())
+        .map_err(|_| "write")?;
+    std::fs::hard_link(&wav, output).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::AlreadyExists {
+            "exists"
+        } else {
+            "publish"
+        }
+    })?;
+    events::emit("published", json!({"path": output, "standalone_audio": true}));
+    Ok(json!({
+        "path": output,
+        "audio_device": dev,
+        "duration_ms": seconds * 1000,
+        "standalone": true,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

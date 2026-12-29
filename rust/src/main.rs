@@ -56,6 +56,11 @@ enum Action {
         #[command(subcommand)]
         op: VantageOp,
     },
+    /// Discover and record standalone audio endpoints (no camera required).
+    Audio {
+        #[command(subcommand)]
+        op: AudioOp,
+    },
     /// Read, adjust (consented), or reset hardware camera controls (PTZ, focus, exposure, etc.).
     Control {
         #[command(subcommand)]
@@ -166,6 +171,20 @@ enum ControlOp {
     },
 }
 #[derive(Subcommand)]
+enum AudioOp {
+    /// List all connected microphones and speakers, marking standalone vs camera-paired.
+    List,
+    /// Record standalone audio (no camera required) to a new WAV file.
+    Record {
+        #[arg(long)]
+        device: String,
+        #[arg(long,default_value_t=2,value_parser=clap::value_parser!(u32).range(1..=10))]
+        seconds: u32,
+        #[arg(long)]
+        output: PathBuf,
+    },
+}
+#[derive(Subcommand)]
 enum VantageOp {
     Save {
         #[arg(long)]
@@ -176,9 +195,31 @@ enum VantageOp {
         match_format: bool,
         #[arg(long)]
         max_mbps: Option<f64>,
+        #[arg(long)]
+        audio: bool,
+        #[arg(long)]
+        audio_device: Option<String>,
+    },
+    Update {
+        #[arg(long)]
+        name: String,
+        #[arg(long = "camera")]
+        cameras: Option<Vec<String>>,
+        #[arg(long)]
+        match_format: Option<bool>,
+        #[arg(long)]
+        max_mbps: Option<f64>,
+        #[arg(long)]
+        audio_enabled: Option<bool>,
+        #[arg(long)]
+        audio_device: Option<String>,
     },
     List,
     Show {
+        #[arg(long)]
+        name: String,
+    },
+    Activate {
         #[arg(long)]
         name: String,
     },
@@ -438,15 +479,44 @@ fn run(a: Action) -> Result<Value> {
                 cameras,
                 match_format,
                 max_mbps,
+                audio,
+                audio_device,
             } => vantages::save_profile(vantages::VantageProfile {
                 name,
                 cameras,
                 match_format,
                 max_mbps,
+                audio_enabled: audio || audio_device.is_some(),
+                audio_device,
+                controls: std::collections::BTreeMap::new(),
             }),
+            VantageOp::Update {
+                name,
+                cameras,
+                match_format,
+                max_mbps,
+                audio_enabled,
+                audio_device,
+            } => vantages::update_profile(
+                &name,
+                cameras,
+                match_format,
+                max_mbps,
+                audio_enabled,
+                audio_device,
+            ),
             VantageOp::List => vantages::list_profiles(),
             VantageOp::Show { name } => vantages::show_profile(&name),
+            VantageOp::Activate { name } => vantages::activate_profile(&name),
             VantageOp::Remove { name } => vantages::remove_profile(&name),
+        },
+        Action::Audio { op } => match op {
+            AudioOp::List => topology::list_all_audio_endpoints(),
+            AudioOp::Record {
+                device,
+                seconds,
+                output,
+            } => audio::record_standalone(&device, seconds, &output),
         },
         Action::Control { op } => match op {
             ControlOp::Get { camera } => controls::read(&camera),

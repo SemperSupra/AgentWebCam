@@ -1,5 +1,6 @@
 //! Pure, zero-I/O, idempotent lease state machine with monotonic fencing epochs.
 //! Models exclusive camera ownership across human operators and concurrent automation actors.
+#![allow(dead_code)]
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Actor {
