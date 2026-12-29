@@ -27,6 +27,14 @@ Function .onInit
     MessageBox MB_ICONEXCLAMATION|MB_YESNO "Your user privacy settings currently disable camera access. Install anyway?" /SD IDYES IDYES +2
     Abort
   ${EndIf}
+  ReadRegStr $2 HKLM "SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone" "Value"
+  ${If} $2 == "Deny"
+    MessageBox MB_ICONEXCLAMATION|MB_OK "Windows policy disables microphone access. Audio recording options will remain unavailable." /SD IDOK
+  ${EndIf}
+  ReadRegStr $3 HKCU "Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone" "Value"
+  ${If} $3 == "Deny"
+    MessageBox MB_ICONEXCLAMATION|MB_OK "Your user privacy settings disable microphone access. Audio recording options will remain unavailable." /SD IDOK
+  ${EndIf}
   IfFileExists "$INSTDIR\*.*" 0 +4
   MessageBox MB_OK "This version already exists. Remove it before installing again." /SD IDOK
   SetErrorLevel 1638

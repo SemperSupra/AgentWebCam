@@ -56,3 +56,6 @@ Run cargo test --locked, then cargo test --locked -- --include-ignored with FFmp
 - `agentwebcam record --camera <id> --seconds <1..10> --output <path.mp4> [--audio] [--audio-device <name>]`: silent by default; explicit `--audio` discloses the paired mic in the consent prompt and muxes 48 kHz AAC.
 - `agentwebcam stop` / `agentwebcam resume`: global stop signal preempting active CLI/MCP leases.
 - Global `--events`: streams structured JSONL lifecycle and 1-second heartbeat events to stderr while keeping stdout a single clean JSON envelope.
+- `agentwebcam policy` / MCP `check_os_policies`: read-only check of camera/microphone `HKLM`/`HKCU` privacy policies, elevation status, allowed install scopes (`per_user` vs `all_users`), `local_only: true`, and active external camera users.
+- `agentwebcam audio list` / `agentwebcam audio record --device <name> --seconds <1..10> --output <path.wav>` / MCP `list_audio_endpoints`: discover and record standalone microphones (no camera required) with explicit local consent.
+
