@@ -189,6 +189,42 @@ fn summarize_formats(formats: &[cameras::FormatDescriptor]) -> (Vec<Value>, Opti
         .collect();
     (list, max_res)
 }
+fn range_json(r: &Option<cameras::controls::ControlRange>) -> Value {
+    match r {
+        Some(c) => json!({"min": c.min, "max": c.max, "step": c.step, "default": c.default}),
+        None => Value::Null,
+    }
+}
+fn controls_json(d: &Device) -> Value {
+    match cameras::controls::control_capabilities(d) {
+        Ok(c) => json!({
+            "available": true,
+            "focus": range_json(&c.focus),
+            "auto_focus": c.auto_focus,
+            "exposure": range_json(&c.exposure),
+            "auto_exposure": c.auto_exposure,
+            "white_balance_temperature": range_json(&c.white_balance_temperature),
+            "auto_white_balance": c.auto_white_balance,
+            "brightness": range_json(&c.brightness),
+            "contrast": range_json(&c.contrast),
+            "saturation": range_json(&c.saturation),
+            "sharpness": range_json(&c.sharpness),
+            "gain": range_json(&c.gain),
+            "backlight_compensation": range_json(&c.backlight_compensation),
+            "power_line_frequency": c.power_line_frequency.map(|p| json!({
+                "disabled": p.disabled,
+                "hz50": p.hz50,
+                "hz60": p.hz60,
+                "auto": p.auto,
+                "default": format!("{:?}", p.default),
+            })),
+            "pan": range_json(&c.pan),
+            "tilt": range_json(&c.tilt),
+            "zoom": range_json(&c.zoom),
+        }),
+        Err(e) => json!({"available": false, "error": backend(e)}),
+    }
+}
 fn probe_capabilities(id: &str) -> Result<Value> {
     if id.trim().is_empty() {
         return Err("invalid_id");
@@ -196,6 +232,7 @@ fn probe_capabilities(id: &str) -> Result<Value> {
     let d = unique(devices()?.into_iter().filter(|d| d.id.0 == id))?;
     let caps = cameras::probe(&d).map_err(backend)?;
     let (formats, max_resolution) = summarize_formats(&caps.formats);
+    let controls = controls_json(&d);
     Ok(json!({
         "id": d.id.0,
         "name": d.name,
@@ -204,7 +241,8 @@ fn probe_capabilities(id: &str) -> Result<Value> {
         "format_count": formats.len(),
         "max_resolution": max_resolution,
         "formats": formats,
-        "controls_exposed": false,
+        "controls_exposed": controls["available"] == true,
+        "controls": controls,
     }))
 }
 fn unique<T>(mut iter: impl Iterator<Item = T>) -> Result<T> {

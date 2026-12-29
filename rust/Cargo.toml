@@ -5,7 +5,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
-cameras = "0.3.2"
+cameras = { version = "0.3.2", features = ["controls"] }
 clap = { version = "4.6", features = ["derive"] }
 png = "0.18"
 rmcp = { version = "3.8", features = ["server","transport-io"] }
