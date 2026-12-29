@@ -208,6 +208,10 @@ impl Lease {
             return Err("invalid_id");
         }
         let mut lease = Self::local()?;
+        let ext_users = external::active_camera_users();
+        if !ext_users.is_empty() {
+            events::emit("external_camera_in_use", json!({"apps": ext_users}));
+        }
         events::emit(
             "lock_acquired",
             json!({"origin": origin, "camera_count": ids.len(), "epoch": lease.epoch, "lock_scope": lease._kernel.scope}),

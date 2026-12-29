@@ -31,5 +31,6 @@ pub fn tool(name: &str) -> Result<PathBuf> {
     })
 }
 pub fn report() -> Value {
-    json!({"application":env!("CARGO_PKG_VERSION"),"ffmpeg_present":tool("ffmpeg").is_ok(),"ffprobe_present":tool("ffprobe").is_ok(),"video_check":"self-test --video --output NEW.mp4","capture":"local approval per CLI/MCP request","exclusive_scope":"per home directory","actor_verified":false,"remote_input":false,"updates":"manual","recording_enabled_mcp":std::env::var_os("AGENTWEBCAM_RECORD_DIR").map(PathBuf::from).is_some_and(|p|p.is_absolute()&&p.is_dir()),"sequence":[2,5],"record_seconds":[1,10]})
+    let ext = external::active_camera_users();
+    json!({"application":env!("CARGO_PKG_VERSION"),"ffmpeg_present":tool("ffmpeg").is_ok(),"ffprobe_present":tool("ffprobe").is_ok(),"video_check":"self-test --video --output NEW.mp4","capture":"local approval per CLI/MCP request","exclusive_scope":"global kernel mutex + per home directory","actor_verified":false,"remote_input":false,"updates":"manual","external_camera_users":ext,"recording_enabled_mcp":std::env::var_os("AGENTWEBCAM_RECORD_DIR").map(PathBuf::from).is_some_and(|p|p.is_absolute()&&p.is_dir()),"sequence":[2,5],"record_seconds":[1,10]})
 }

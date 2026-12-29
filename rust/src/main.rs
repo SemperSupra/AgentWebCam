@@ -1,6 +1,7 @@
 mod audio;
 mod controls;
 mod events;
+mod external;
 mod health;
 mod lease_sm;
 mod media;
