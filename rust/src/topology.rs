@@ -160,6 +160,86 @@ pub fn walk_chain(map: &HashMap<String, PnpNode>, start_instance_id: &str) -> Ca
     }
 }
 
+fn classify_audio_endpoint(node: &PnpNode) -> Option<&'static str> {
+    let class_up = node.class_name.to_ascii_uppercase();
+    let desc_low = node.description.to_ascii_lowercase();
+    if class_up == "AUDIOENDPOINT" {
+        if desc_low.contains("microphone")
+            || desc_low.contains("mic ")
+            || desc_low.contains("line in")
+            || desc_low.contains("input")
+            || desc_low.contains("capture")
+        {
+            return Some("input");
+        }
+        if desc_low.contains("speaker")
+            || desc_low.contains("headphone")
+            || desc_low.contains("output")
+            || desc_low.contains("playback")
+            || desc_low.contains("earpiece")
+        {
+            return Some("output");
+        }
+        return Some("endpoint");
+    }
+    if class_up == "MEDIA"
+        || (class_up == "USB"
+            && (desc_low.contains("audio") || desc_low.contains("microphone")))
+    {
+        return Some("media");
+    }
+    None
+}
+
+fn find_paired_audio(
+    map: &HashMap<String, PnpNode>,
+    composite_parent_key: &str,
+) -> (Vec<String>, Vec<String>, Vec<String>) {
+    let parent_key = composite_parent_key.to_ascii_uppercase();
+    let mut inputs = Vec::new();
+    let mut outputs = Vec::new();
+    let mut media = Vec::new();
+    let mut visited = std::collections::HashSet::new();
+    let mut queue = std::collections::VecDeque::new();
+    queue.push_back(parent_key.clone());
+    visited.insert(parent_key);
+
+    // Build parent -> children index once for fast traversal under this composite parent.
+    let mut children = HashMap::<String, Vec<&PnpNode>>::new();
+    for node in map.values() {
+        if let Some(ref p) = node.parent {
+            children
+                .entry(p.to_ascii_uppercase())
+                .or_default()
+                .push(node);
+        }
+    }
+    while let Some(cur) = queue.pop_front() {
+        if let Some(kids) = children.get(&cur) {
+            for kid in kids {
+                let k_up = kid.instance_id.to_ascii_uppercase();
+                if !visited.insert(k_up.clone()) {
+                    continue;
+                }
+                match classify_audio_endpoint(kid) {
+                    Some("input") => inputs.push(kid.description.clone()),
+                    Some("output") => outputs.push(kid.description.clone()),
+                    Some("media") => media.push(kid.description.clone()),
+                    _ => {}
+                }
+                queue.push_back(k_up);
+            }
+        }
+    }
+    inputs.sort();
+    inputs.dedup();
+    outputs.sort();
+    outputs.dedup();
+    media.sort();
+    media.dedup();
+    (inputs, outputs, media)
+}
+
 pub fn build_report(camera_items: &[(String, String)], map: &HashMap<String, PnpNode>) -> Value {
     let labels = session::friendly_labels(camera_items);
     let mut root_counts = HashMap::<String, usize>::new();
@@ -197,6 +277,15 @@ pub fn build_report(camera_items: &[(String, String)], map: &HashMap<String, Pnp
                     .collect()
             })
             .unwrap_or_default();
+        let (audio_inputs, audio_outputs, audio_interfaces) = walked
+            .as_ref()
+            .and_then(|w| w.chain.get(1))
+            .filter(|parent| {
+                let up = parent.instance_id.to_ascii_uppercase();
+                !up.starts_with(r"USB\ROOT_HUB") && !up.starts_with(r"PCI\")
+            })
+            .map(|parent| find_paired_audio(map, &parent.instance_id))
+            .unwrap_or_default();
         entries.push(json!({
             "name": label,
             "id": id,
@@ -204,6 +293,9 @@ pub fn build_report(camera_items: &[(String, String)], map: &HashMap<String, Pnp
             "slowest_tier": walked.as_ref().map(|w| w.slowest_tier).unwrap_or("unknown"),
             "root_hub": walked.as_ref().and_then(|w| w.root_hub.clone()),
             "host_controller": walked.as_ref().and_then(|w| w.host_controller.clone()),
+            "audio_inputs": audio_inputs,
+            "audio_outputs": audio_outputs,
+            "audio_interfaces": audio_interfaces,
             "path": hops,
         }));
     }
@@ -247,6 +339,19 @@ pub fn format_tree(report: &Value) -> String {
                     let hname = hop["name"].as_str().unwrap_or("?");
                     let kind = hop["node_kind"].as_str().unwrap_or("device");
                     out.push_str(&format!("{indent}`- {hname} ({kind})\n"));
+                }
+            }
+            for (label, key) in [
+                ("audio_in", "audio_inputs"),
+                ("audio_out", "audio_outputs"),
+                ("audio_if", "audio_interfaces"),
+            ] {
+                if let Some(list) = cam[key].as_array() {
+                    for item in list {
+                        if let Some(s) = item.as_str() {
+                            out.push_str(&format!("  [{label}] {s}\n"));
+                        }
+                    }
                 }
             }
         }
@@ -329,5 +434,53 @@ Class Name:                 USB
         assert_eq!(report["shared_root_hub_count"], 1);
         assert_eq!(report["cameras"][0]["slowest_tier"], "usb2");
         assert_eq!(report["cameras"][1]["slowest_tier"], "usb3");
+    }
+
+    #[test]
+    fn pairs_composite_audio_inputs_and_outputs() {
+        let sample = r#"
+Instance ID:                USB\VID_046D&PID_085E\58112150
+Device Description:         Logitech BRIO
+Class Name:                 USB
+Parent:                     USB\ROOT_HUB30\4&30F349DA&0&0
+
+Instance ID:                USB\VID_046D&PID_085E&MI_00\B&1326E6E4&0&0000
+Device Description:         Logitech BRIO
+Class Name:                 Image
+Parent:                     USB\VID_046D&PID_085E\58112150
+
+Instance ID:                USB\VID_046D&PID_085E&MI_03\B&1326E6E4&0&0003
+Device Description:         Logitech BRIO Audio
+Class Name:                 MEDIA
+Parent:                     USB\VID_046D&PID_085E\58112150
+
+Instance ID:                SWD\MMDEVAPI\{0.0.1.00000000}.{AAA}
+Device Description:         Microphone (Logitech BRIO)
+Class Name:                 AudioEndpoint
+Parent:                     USB\VID_046D&PID_085E&MI_03\B&1326E6E4&0&0003
+
+Instance ID:                SWD\MMDEVAPI\{0.0.0.00000000}.{BBB}
+Device Description:         Speakers (Conference Bar)
+Class Name:                 AudioEndpoint
+Parent:                     USB\VID_046D&PID_085E&MI_03\B&1326E6E4&0&0003
+"#;
+        let map = parse_pnputil_relations(sample);
+        let cams = vec![(
+            r"\\?\usb#vid_046d&pid_085e&mi_00#b&1326e6e4&0&0000#{e5323777-f976-4f5b-9b55-b94699c46e44}\global".to_string(),
+            "Logitech BRIO".to_string(),
+        )];
+        let report = build_report(&cams, &map);
+        assert_eq!(
+            report["cameras"][0]["audio_inputs"],
+            json!(["Microphone (Logitech BRIO)"])
+        );
+        assert_eq!(
+            report["cameras"][0]["audio_outputs"],
+            json!(["Speakers (Conference Bar)"])
+        );
+        assert_eq!(
+            report["cameras"][0]["audio_interfaces"],
+            json!(["Logitech BRIO Audio"])
+        );
     }
 }
