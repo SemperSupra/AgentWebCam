@@ -1,3 +1,4 @@
+mod controls;
 mod events;
 mod health;
 mod media;
@@ -52,6 +53,11 @@ enum Action {
         #[command(subcommand)]
         op: VantageOp,
     },
+    /// Read, adjust (consented), or reset hardware camera controls (PTZ, focus, exposure, etc.).
+    Control {
+        #[command(subcommand)]
+        op: ControlOp,
+    },
     /// Set the global stop signal so all active CLI/MCP captures preempt immediately.
     Stop,
     /// Clear the global stop signal to allow new consented captures.
@@ -101,6 +107,54 @@ enum Action {
     },
     /// Local MCP over stdio. List devices and return PNG snapshots inline.
     Mcp,
+}
+#[derive(Subcommand)]
+enum ControlOp {
+    /// Read current hardware control values without opening a stream.
+    Get {
+        #[arg(long)]
+        camera: String,
+    },
+    /// Apply requested hardware control values (requires local human approval).
+    Set {
+        #[arg(long)]
+        camera: String,
+        #[arg(long)]
+        focus: Option<f32>,
+        #[arg(long)]
+        auto_focus: Option<bool>,
+        #[arg(long)]
+        exposure: Option<f32>,
+        #[arg(long)]
+        auto_exposure: Option<bool>,
+        #[arg(long)]
+        white_balance: Option<f32>,
+        #[arg(long)]
+        auto_white_balance: Option<bool>,
+        #[arg(long)]
+        brightness: Option<f32>,
+        #[arg(long)]
+        contrast: Option<f32>,
+        #[arg(long)]
+        saturation: Option<f32>,
+        #[arg(long)]
+        sharpness: Option<f32>,
+        #[arg(long)]
+        gain: Option<f32>,
+        #[arg(long)]
+        backlight: Option<f32>,
+        #[arg(long)]
+        pan: Option<f32>,
+        #[arg(long)]
+        tilt: Option<f32>,
+        #[arg(long)]
+        zoom: Option<f32>,
+    },
+    /// Reset hardware controls to device defaults (requires local human approval).
+    Reset {
+        #[arg(long)]
+        camera: String,
+    },
 }
 #[derive(Subcommand)]
 enum VantageOp {
@@ -385,6 +439,48 @@ fn run(a: Action) -> Result<Value> {
             VantageOp::Show { name } => vantages::show_profile(&name),
             VantageOp::Remove { name } => vantages::remove_profile(&name),
         },
+        Action::Control { op } => match op {
+            ControlOp::Get { camera } => controls::read(&camera),
+            ControlOp::Set {
+                camera,
+                focus,
+                auto_focus,
+                exposure,
+                auto_exposure,
+                white_balance,
+                auto_white_balance,
+                brightness,
+                contrast,
+                saturation,
+                sharpness,
+                gain,
+                backlight,
+                pan,
+                tilt,
+                zoom,
+            } => controls::set(
+                &camera,
+                &controls::ControlPatch {
+                    focus,
+                    auto_focus,
+                    exposure,
+                    auto_exposure,
+                    white_balance_temperature: white_balance,
+                    auto_white_balance,
+                    brightness,
+                    contrast,
+                    saturation,
+                    sharpness,
+                    gain,
+                    backlight_compensation: backlight,
+                    pan,
+                    tilt,
+                    zoom,
+                },
+                "CLI",
+            ),
+            ControlOp::Reset { camera } => controls::reset(&camera, "CLI"),
+        },
         Action::Stop => session::request_global_stop(),
         Action::Resume => session::clear_global_stop(),
         Action::Capabilities { camera } => probe_capabilities(&camera),
@@ -413,7 +509,7 @@ fn envelope(v: Result<Value>) -> Value {
     match v {
         Ok(data) => json!({"version":1,"ok":true,"data":data}),
         Err(code) => {
-            json!({"version":1,"ok":false,"error":code,"retry":match code{"approval_required"=>"obtain local permission before retrying","device_changed"=>"list devices again and request new local approval","encode_timeout"=>"lower clip duration or check encoder load","bandwidth_exceeded"=>"raise --max-mbps, switch to mjpeg, or lower resolution/fps","no_common_format"=>"disable --match-format to let cameras vary independently","invalid_format"=>"use <id> or <id>:<W>x<H>@<fps>:<fmt>","revoked"=>"stop and consult the operator","exists"=>"choose a new path","permission_denied"=>"check local camera permissions","busy"=>"release the other camera owner","invalid_output"=>"check extension and parent directory",_=>"check source and dependencies, then list again"}})
+            json!({"version":1,"ok":false,"error":code,"retry":match code{"approval_required"=>"obtain local permission before retrying","device_changed"=>"list devices again and request new local approval","control_unsupported"=>"inspect capabilities --camera <id> for supported controls","control_out_of_range"=>"pick a value within the reported min..max range","invalid_control_value"=>"provide a finite number","encode_timeout"=>"lower clip duration or check encoder load","bandwidth_exceeded"=>"raise --max-mbps, switch to mjpeg, or lower resolution/fps","no_common_format"=>"disable --match-format to let cameras vary independently","invalid_format"=>"use <id> or <id>:<W>x<H>@<fps>:<fmt>","revoked"=>"stop and consult the operator","exists"=>"choose a new path","permission_denied"=>"check local camera permissions","busy"=>"release the other camera owner","invalid_output"=>"check extension and parent directory",_=>"check source and dependencies, then list again"}})
         }
     }
 }
