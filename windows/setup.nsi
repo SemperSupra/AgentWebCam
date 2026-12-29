@@ -2,10 +2,10 @@ Unicode true
 RequestExecutionLevel user
 !include "x64.nsh"
 !include "LogicLib.nsh"
-Name "AgentWebCam 0.2.0-alpha.3"
-OutFile "AgentWebCamSetup-v0.2.0-alpha.3-win-x64.exe"
-InstallDir "$LOCALAPPDATA\Programs\AgentWebCam\0.2.0-alpha.3"
-!define KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\AgentWebCam-0.2.0-alpha.3"
+Name "AgentWebCam 0.2.0-alpha.4"
+OutFile "AgentWebCamSetup-v0.2.0-alpha.4-win-x64.exe"
+InstallDir "$LOCALAPPDATA\Programs\AgentWebCam\0.2.0-alpha.4"
+!define KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\AgentWebCam-0.2.0-alpha.4"
 SetCompressor /SOLID lzma
 SetCompressorDictSize 8
 Page instfiles
@@ -16,7 +16,7 @@ Function .onInit
     SetErrorLevel 50
     Abort
   ${EndIf}
-  StrCpy $INSTDIR "$LOCALAPPDATA\Programs\AgentWebCam\0.2.0-alpha.3"
+  StrCpy $INSTDIR "$LOCALAPPDATA\Programs\AgentWebCam\0.2.0-alpha.4"
   IfFileExists "$INSTDIR\*.*" 0 +4
   MessageBox MB_OK "This version already exists. Remove it before installing again." /SD IDOK
   SetErrorLevel 1638
@@ -49,11 +49,15 @@ Section
   CreateShortCut "$SMPROGRAMS\AgentWebCam Alpha 3\AgentWebCam.lnk" "$INSTDIR\agentwebcam.exe" "gui"
   CreateShortCut "$SMPROGRAMS\AgentWebCam Alpha 3\Software graphics.lnk" "$INSTDIR\software\agentwebcam.exe" "gui"
   CreateShortCut "$SMPROGRAMS\AgentWebCam Alpha 3\Camera-free demo.lnk" "$INSTDIR\software\agentwebcam.exe" "gui --demo"
-  WriteRegStr HKCU "${KEY}" "DisplayName" "AgentWebCam 0.2.0-alpha.3"
-  WriteRegStr HKCU "${KEY}" "DisplayVersion" "0.2.0-alpha.3"
+  WriteRegStr HKCU "${KEY}" "DisplayName" "AgentWebCam 0.2.0-alpha.4"
+  WriteRegStr HKCU "${KEY}" "DisplayVersion" "0.2.0-alpha.4"
+  WriteRegStr HKCU "${KEY}" "Publisher" "SemperSupra"
+  WriteRegStr HKCU "${KEY}" "URLInfoAbout" "https://github.com/SemperSupra/AgentWebCam"
   WriteRegStr HKCU "${KEY}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "${KEY}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
   WriteRegStr HKCU "${KEY}" "QuietUninstallString" '"$INSTDIR\Uninstall.exe" /S'
+  WriteRegDWORD HKCU "${KEY}" "NoModify" 1
+  WriteRegDWORD HKCU "${KEY}" "NoRepair" 1
 SectionEnd
 Section "Uninstall"
   SetShellVarContext current
