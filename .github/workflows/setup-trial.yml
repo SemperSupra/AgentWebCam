@@ -1,0 +1,90 @@
+name: Windows setup lifecycle
+on:
+  push:
+    branches: [release/attended]
+permissions:
+  contents: read
+jobs:
+  lifecycle:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Compile and assemble
+        shell: pwsh
+        run: |
+          if (!(Test-Path "${env:ProgramFiles(x86)}\NSIS\makensis.exe")) {
+            choco install nsis -y --no-progress
+            if ($LASTEXITCODE) { throw 'NSIS unavailable' }
+          }
+          rustup update stable --no-self-update
+          cargo +stable build --release --locked --manifest-path rust/Cargo.toml
+          if ($LASTEXITCODE) { throw 'Rust build failed' }
+          cargo +stable test --release --locked --manifest-path rust/Cargo.toml
+          if ($LASTEXITCODE) { throw 'Rust tests failed' }
+          ./windows/Build-Setup.ps1 -Application rust/target/release/agentwebcam.exe
+      - name: Install, check both entry points and verify synthetic clip
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $setup=(Get-Item windows/AgentWebCamSetup-*.exe).FullName
+          $dir=Join-Path $env:LOCALAPPDATA 'Programs\AgentWebCam\0.2.0-alpha.3'
+          $smoke=New-Item -ItemType Directory -Path "$env:RUNNER_TEMP\isolated"
+          if ((Start-Process $setup -ArgumentList '/S' -Wait -PassThru).ExitCode) { throw 'Install failed' }
+          Set-Location $smoke.FullName
+          $env:PATH="$env:SystemRoot\System32;$env:SystemRoot"
+          foreach ($app in @("$dir\agentwebcam.exe","$dir\software\agentwebcam.exe")) {
+            $result=& $app doctor | ConvertFrom-Json
+            if ($LASTEXITCODE -or !$result.ok -or !$result.data.ffmpeg_present -or !$result.data.ffprobe_present -or $result.data.remote_input -ne $false) { throw 'Dependency contract' }
+          }
+          & "$dir\agentwebcam.exe" self-test --video --output clip.mp4
+          if ($LASTEXITCODE) { throw 'Installed media tools failed' }
+          & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -File "$dir\Test-Camera.ps1"
+          if ($LASTEXITCODE) { throw 'List failed' }
+      - name: Validate software preview independently
+        shell: pwsh
+        run: |
+          $dir=Join-Path $env:LOCALAPPDATA 'Programs\AgentWebCam\0.2.0-alpha.3'
+          $env:PATH="$env:SystemRoot\System32;$env:SystemRoot"
+          $info = Start-Process "$dir\software\agentwebcam.exe" -ArgumentList 'gui','--demo' -WindowStyle Hidden -RedirectStandardError "$env:TEMP\demo.err" -PassThru
+          try {
+            for ($n=0; $n -lt 100; $n++) {
+              Start-Sleep -Milliseconds 250
+              $info.Refresh()
+              if ($info.HasExited) { throw "Early exit code $($info.ExitCode)" }
+              if ($info.MainWindowTitle -eq 'AgentWebCam' -and $info.Responding) { break }
+            }
+            if ($info.MainWindowTitle -ne 'AgentWebCam' -or !$info.Responding) { throw "No responsive window. Handle $($info.MainWindowHandle)" }
+            Start-Sleep -Seconds 2
+            if (!$info.CloseMainWindow() -or !$info.WaitForExit(10000) -or $info.ExitCode -ne 0) { throw 'Close failed' }
+          } finally {
+            Get-Content "$env:TEMP\demo.err"
+            if (!$info.HasExited) { $info.Kill() }
+          }
+      - name: Verify uninstall and preservation
+        if: always()
+        shell: powershell
+        run: |
+          $dir=Join-Path $env:LOCALAPPDATA 'Programs\AgentWebCam\0.2.0-alpha.3'
+          Set-Location "$env:RUNNER_TEMP\isolated"
+          if ((Start-Process "$dir\Uninstall.exe"  -ArgumentList '/S' -PassThru -Wait).ExitCode) { throw 'Removal failed' }
+          Start-Sleep 3
+          if ((Test-Path $dir) -or !(Test-Path clip.mp4)) { throw 'Removal residue or loss' }
+          Write-Host 'LIFECYCLE_PASS'
+      - name: Stage installer for Foundry inventory
+        if: always()
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory dist | Out-Null
+          Copy-Item windows/AgentWebCamSetup-*.exe dist/
+      - name: Foundry non-promoting trust bundle
+        if: always()
+        uses: SemperSupra/windows-package-foundry/actions/release-trust@923d004bec24fa4f85bfce13b82701080661c09d
+        with:
+          artifact-root: ${{ github.workspace }}/dist
+          subject-path: ${{ github.workspace }}/dist/AgentWebCamSetup-*.exe
+          output-directory: ${{ github.workspace }}/foundry-trust
+          trust-artifact-name: camera-setup-trial-${{ github.run_id }}
+          attest: 'false'

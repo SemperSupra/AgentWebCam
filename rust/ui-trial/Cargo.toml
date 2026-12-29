@@ -1,0 +1,7 @@
+[package]
+name="camera-ui-trial"
+version="0.1.0"
+edition="2024"
+[dependencies]
+egui="0.32"
+slint={version="=1.13.1", default-features=false, features=["std","compat-1-2","software-renderer-systemfonts"]}

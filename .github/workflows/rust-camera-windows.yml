@@ -1,0 +1,73 @@
+name: Native Windows camera qualification
+on:
+  push:
+    branches: [release/rust-operator]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  synthetic:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - run: |
+          rustup update stable --no-self-update
+          if ($LASTEXITCODE) { exit 1 }
+          cargo +stable test --locked
+          if ($LASTEXITCODE) { exit 1 }
+          cargo +stable build --locked
+          if ($LASTEXITCODE) { exit 1 }
+          $dir = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'camera-smoke')
+          Copy-Item target/debug/agentwebcam.exe $dir
+          Set-Location $dir
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          $result = .\agentwebcam.exe self-test --output test.png | ConvertFrom-Json
+          if ($LASTEXITCODE -or !$result.ok -or !$result.data.synthetic) { throw 'Synthetic capture failed' }
+          $before = (Get-FileHash test.png).Hash
+          $again = .\agentwebcam.exe self-test --output test.png | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 1 -or $again.error -ne 'exists' -or (Get-FileHash test.png).Hash -ne $before) { throw 'Overwrite gate failed' }
+          exit 0
+      - name: Native demo window and graceful close
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'camera-smoke'
+          $exe = Join-Path $dir 'agentwebcam.exe'
+          function Test-DemoWindow {
+            $log = Join-Path $dir 'demo-error.log'
+            $app = Start-Process -FilePath $exe -ArgumentList 'gui','--demo' -WorkingDirectory $dir -RedirectStandardError $log -WindowStyle Hidden -PassThru
+            try {
+              for ($n=0; $n -lt 60; $n++) {
+                Start-Sleep -Milliseconds 250
+                $app.Refresh()
+                if ($app.HasExited) {
+                  Get-Content $log | ForEach-Object { Write-Host $_ }
+                  return $false
+                }
+                if ($app.MainWindowTitle -eq 'AgentWebCam' -and $app.Responding) { break }
+              }
+              if ($app.MainWindowTitle -ne 'AgentWebCam' -or !$app.Responding) { throw 'No responsive demo window' }
+              Start-Sleep -Seconds 2
+              if (!$app.CloseMainWindow() -or !$app.WaitForExit(10000) -or $app.ExitCode -ne 0) { throw 'Demo shutdown failed' }
+              return $true
+            } finally {
+              if (!$app.HasExited) { $app.Kill() }
+            }
+          }
+          if (Test-DemoWindow) { Write-Host 'STOCK_WINDOW_PASS'; exit 0 }
+          Write-Host '::warning::Stock demo startup failed. Testing isolated software OpenGL only.'
+          $archive = Join-Path $env:RUNNER_TEMP 'mesa.7z'
+          Invoke-WebRequest 'https://github.com/pal1000/mesa-dist-win/releases/download/26.0.3/mesa3d-26.0.3-release-msvc.7z' -OutFile $archive
+          if ((Get-FileHash $archive).Hash -ne 'de1ec45c906164de2c046288a8969e83cf2d51d031dc8dfd1f9371bb31cd6755') { throw 'Unexpected Mesa archive' }
+          $mesa = Join-Path $env:RUNNER_TEMP 'mesa'
+          7z x $archive "-o$mesa" -y | Out-Null
+          if ($LASTEXITCODE) { throw 'Unpack failed' }
+          Copy-Item "$mesa\x64\*.dll" $dir
+          if (!(Test-DemoWindow)) { throw 'Software rendering unavailable' }
+          Write-Host 'SOFTWARE_WINDOW_PASS'
