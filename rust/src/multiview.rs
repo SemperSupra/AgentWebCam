@@ -305,39 +305,76 @@ pub fn capture_multiview(
         })
         .collect::<Result<Vec<_>>>()?;
 
-    let mut images = Vec::with_capacity(specs.len());
-    for (spec, mode) in specs.iter().zip(chosen_modes.iter()) {
-        let mut lease = session::Lease::request(&spec.id, "CLI-MULTIVIEW", "Capture tile PNG")?;
-        let d = unique(devices()?.into_iter().filter(|d| d.id.0 == spec.id))?;
-        let cfg = StreamConfig {
-            resolution: cameras::Resolution {
-                width: mode.width,
-                height: mode.height,
-            },
-            pixel_format: to_pixel_format(mode.pixel_format)?,
-            framerate: mode.fps,
-        };
-        let cam = cameras::open(&d, cfg).map_err(backend)?;
-        let read = |c: &cameras::Camera| cameras::next_frame(c, Duration::from_secs(2)).map_err(backend);
-        let mut last = read(&cam)?;
-        for _ in 0..8 {
-            last = read(&cam)?;
-            if let Ok(rgb) = cameras::to_rgb8(&last) {
-                if !is_black(&rgb) {
-                    break;
-                }
-            }
+    let ids: Vec<String> = specs.iter().map(|s| s.id.clone()).collect();
+    let mode_label = if match_format {
+        "matched"
+    } else {
+        "independent"
+    };
+    let op = format!("Capture {} {}-camera multiview PNG", mode_label, specs.len());
+    let mut lease = session::Lease::request_many(&ids, "CLI-MULTIVIEW", &op)?;
+    let all_devices = devices()?;
+    let start = Instant::now();
+    let captured: Vec<(usize, Image, u128)> = std::thread::scope(|scope| {
+        let handles: Vec<_> = specs
+            .iter()
+            .zip(chosen_modes.iter())
+            .enumerate()
+            .map(|(idx, (spec, mode))| {
+                let d = unique(all_devices.iter().filter(|d| d.id.0 == spec.id).cloned());
+                let mode = mode.clone();
+                scope.spawn(move || -> Result<(usize, Image, u128)> {
+                    let d = d?;
+                    let cfg = StreamConfig {
+                        resolution: cameras::Resolution {
+                            width: mode.width,
+                            height: mode.height,
+                        },
+                        pixel_format: to_pixel_format(mode.pixel_format)?,
+                        framerate: mode.fps,
+                    };
+                    let cam = cameras::open(&d, cfg).map_err(backend)?;
+                    let read = |c: &cameras::Camera| {
+                        cameras::next_frame(c, Duration::from_secs(2)).map_err(backend)
+                    };
+                    let mut last = read(&cam)?;
+                    for _ in 0..8 {
+                        last = read(&cam)?;
+                        if let Ok(rgb) = cameras::to_rgb8(&last) {
+                            if !is_black(&rgb) {
+                                break;
+                            }
+                        }
+                    }
+                    let done_ms = start.elapsed().as_millis();
+                    let rgb = cameras::to_rgb8(&last).map_err(backend)?;
+                    Ok((
+                        idx,
+                        Image {
+                            w: last.width,
+                            h: last.height,
+                            rgb,
+                            stamp: last.timestamp,
+                            received: Instant::now(),
+                        },
+                        done_ms,
+                    ))
+                })
+            })
+            .collect();
+        let mut results = Vec::with_capacity(handles.len());
+        for h in handles {
+            results.push(h.join().unwrap_or(Err("worker"))?);
         }
-        lease.check()?;
-        let rgb = cameras::to_rgb8(&last).map_err(backend)?;
-        images.push(Image {
-            w: last.width,
-            h: last.height,
-            rgb,
-            stamp: last.timestamp,
-            received: Instant::now(),
-        });
-    }
+        Ok::<_, &'static str>(results)
+    })?;
+    lease.check()?;
+    let mut ordered = captured;
+    ordered.sort_by_key(|(idx, _, _)| *idx);
+    let min_ms = ordered.iter().map(|(_, _, t)| *t).min().unwrap_or(0);
+    let max_ms = ordered.iter().map(|(_, _, t)| *t).max().unwrap_or(0);
+    let skew_ms = max_ms.saturating_sub(min_ms);
+    let images: Vec<Image> = ordered.into_iter().map(|(_, im, _)| im).collect();
     let stitched = stitch_horizontal(&images)?;
     let bytes = media::png(&stitched)?;
     media::verify(&bytes, &stitched)?;
@@ -353,6 +390,7 @@ pub fn capture_multiview(
         .open(&candidate)
         .and_then(|f| f.sync_all())
         .map_err(|_| "write")?;
+    lease.check()?;
     std::fs::hard_link(&candidate, output).map_err(|e| {
         if e.kind() == std::io::ErrorKind::AlreadyExists {
             "exists"
@@ -365,6 +403,8 @@ pub fn capture_multiview(
         "width": stitched.w,
         "height": stitched.h,
         "tile_count": images.len(),
+        "capture_ms": start.elapsed().as_millis(),
+        "skew_ms": skew_ms,
         "black": is_black(&stitched.rgb),
         "plan": plan_val,
     }))

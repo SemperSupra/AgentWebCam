@@ -55,9 +55,21 @@ impl Lease {
         })
     }
     pub fn request(id: &str, origin: &str, operation: &str) -> Result<Self> {
+        Self::request_many(&[id.to_string()], origin, operation)
+    }
+    pub fn request_many(ids: &[String], origin: &str, operation: &str) -> Result<Self> {
+        if ids.is_empty() {
+            return Err("invalid_id");
+        }
         let mut lease = Self::local()?;
-        let device = unique(devices()?.into_iter().filter(|d| d.id.0 == id))?;
-        let approved_name = device.name.clone();
+        let all = devices()?;
+        let mut approved = Vec::with_capacity(ids.len());
+        let mut labels = Vec::with_capacity(ids.len());
+        for id in ids {
+            let device = unique(all.iter().filter(|d| d.id.0 == *id))?;
+            approved.push((id.clone(), device.name.clone()));
+            labels.push(format!("{} · {}", device.name, id));
+        }
         let exe = std::env::current_exe().map_err(|_| "indicator_unavailable")?;
         let mut child = Command::new(exe)
             .arg("indicator")
@@ -68,7 +80,7 @@ impl Lease {
         let out = child.stdout.take().unwrap();
         lease.indicator = Some(child);
         let title = format!("{} · PID {} · {}", origin, std::process::id(), operation);
-        let label = format!("{} · {}", device.name, id);
+        let label = labels.join("\n");
         writeln!(
             lease.indicator.as_mut().unwrap().stdin.as_mut().unwrap(),
             "{}",
@@ -85,11 +97,10 @@ impl Lease {
             return Err("approval_required");
         }
         lease.check()?;
-        verify_device_match(
-            id,
-            &approved_name,
-            devices()?.into_iter().map(|d| (d.id.0, d.name)),
-        )?;
+        let after: Vec<(String, String)> = devices()?.into_iter().map(|d| (d.id.0, d.name)).collect();
+        for (id, approved_name) in &approved {
+            verify_device_match(id, approved_name, after.iter().cloned())?;
+        }
         Ok(lease)
     }
     pub fn check(&mut self) -> Result<()> {
