@@ -24,6 +24,12 @@ struct Sequence {
     #[schemars(range(min = 2, max = 5))]
     count: u32,
 }
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+struct MultiviewPlan {
+    cameras: Vec<String>,
+    #[serde(default)]
+    match_format: bool,
+}
 #[derive(Clone)]
 struct Server;
 fn fail(code: &'static str) -> CallToolResult {
@@ -57,6 +63,24 @@ impl Server {
             tokio::task::spawn_blocking(move || match probe_capabilities(&req.camera_id) {
                 Ok(v) => CallToolResult::structured(envelope(Ok(v))),
                 Err(e) => fail(e),
+            })
+            .await
+            .unwrap_or_else(|_| fail("worker")),
+        )
+    }
+    #[tool(
+        description = "Negotiate a read-only multi-view plan across explicit camera specs (<id> or <id>:<W>x<H>@<fps>:<fmt>), either matching a common format or allowing cameras to vary independently."
+    )]
+    async fn plan_multiview(
+        &self,
+        Parameters(req): Parameters<MultiviewPlan>,
+    ) -> std::result::Result<CallToolResult, ErrorData> {
+        Ok(
+            tokio::task::spawn_blocking(move || {
+                match multiview::plan(&req.cameras, req.match_format, None) {
+                    Ok(v) => CallToolResult::structured(envelope(Ok(v))),
+                    Err(e) => fail(e),
+                }
             })
             .await
             .unwrap_or_else(|_| fail("worker")),
