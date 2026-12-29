@@ -34,6 +34,11 @@ enum Action {
     },
     /// List OS device IDs. Re-list after any connection change.
     List,
+    /// Probe full read-only format capabilities for an explicit device ID without opening a stream.
+    Capabilities {
+        #[arg(long)]
+        camera: String,
+    },
     /// Save one verified PNG from an explicit device ID.
     Snap {
         #[arg(long)]
@@ -75,8 +80,73 @@ fn devices() -> Result<Vec<Device>> {
 }
 fn list() -> Result<Value> {
     Ok(
-        json!({"cameras":devices()?.iter().map(|d|json!({"id":d.id.0,"name":d.name})).collect::<Vec<_>>()}),
+        json!({"cameras":devices()?.iter().map(|d|json!({"id":d.id.0,"name":d.name,"position":format!("{:?}",d.position),"transport":format!("{:?}",d.transport)})).collect::<Vec<_>>()}),
     )
+}
+fn pixel_format_name(pf: PixelFormat) -> &'static str {
+    match pf {
+        PixelFormat::Mjpeg => "mjpeg",
+        PixelFormat::Nv12 => "nv12",
+        PixelFormat::Yuyv => "yuyv",
+        PixelFormat::Rgb8 => "rgb8",
+        PixelFormat::Bgra8 => "bgra8",
+        PixelFormat::Rgba8 => "rgba8",
+        _ => "other",
+    }
+}
+fn summarize_formats(formats: &[cameras::FormatDescriptor]) -> (Vec<Value>, Option<Value>) {
+    let mut rows: Vec<(u32, u32, f64, f64, &'static str)> = formats
+        .iter()
+        .map(|f| {
+            (
+                f.resolution.width,
+                f.resolution.height,
+                f.framerate_range.min,
+                f.framerate_range.max,
+                pixel_format_name(f.pixel_format),
+            )
+        })
+        .collect();
+    rows.sort_by(|a, b| {
+        (b.0 as u64 * b.1 as u64)
+            .cmp(&(a.0 as u64 * a.1 as u64))
+            .then_with(|| b.3.partial_cmp(&a.3).unwrap_or(std::cmp::Ordering::Equal))
+            .then_with(|| a.4.cmp(b.4))
+    });
+    let max_res = rows
+        .first()
+        .map(|r| json!({"width": r.0, "height": r.1}));
+    let list = rows
+        .into_iter()
+        .map(|(w, h, fps_min, fps_max, pf)| {
+            json!({
+                "width": w,
+                "height": h,
+                "fps_min": fps_min,
+                "fps_max": fps_max,
+                "pixel_format": pf,
+            })
+        })
+        .collect();
+    (list, max_res)
+}
+fn probe_capabilities(id: &str) -> Result<Value> {
+    if id.trim().is_empty() {
+        return Err("invalid_id");
+    }
+    let d = unique(devices()?.into_iter().filter(|d| d.id.0 == id))?;
+    let caps = cameras::probe(&d).map_err(backend)?;
+    let (formats, max_resolution) = summarize_formats(&caps.formats);
+    Ok(json!({
+        "id": d.id.0,
+        "name": d.name,
+        "position": format!("{:?}", d.position),
+        "transport": format!("{:?}", d.transport),
+        "format_count": formats.len(),
+        "max_resolution": max_resolution,
+        "formats": formats,
+        "controls_exposed": false,
+    }))
 }
 fn unique<T>(mut iter: impl Iterator<Item = T>) -> Result<T> {
     let first = iter.next().ok_or("unavailable")?;
@@ -201,6 +271,7 @@ fn run(a: Action) -> Result<Value> {
         Action::Doctor => Ok(health::report()),
         Action::Indicator => unreachable!(),
         Action::List => list(),
+        Action::Capabilities { camera } => probe_capabilities(&camera),
         Action::Snap { camera, output } => media::capture(&output, 0, &camera, "CLI"),
         Action::Record {
             camera,
@@ -266,5 +337,11 @@ mod tests {
     fn black_frame_detection() {
         assert!(is_black(&[0, 1, 4, 0, 2, 3]));
         assert!(!is_black(&[0, 1, 5, 0, 2, 3]));
+    }
+    #[test]
+    fn summarize_formats_empty() {
+        let (rows, max_res) = summarize_formats(&[]);
+        assert!(rows.is_empty());
+        assert!(max_res.is_none());
     }
 }

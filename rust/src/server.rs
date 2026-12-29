@@ -46,6 +46,22 @@ impl Server {
         .await
         .unwrap_or_else(|_| fail("worker")))
     }
+    #[tool(
+        description = "Probe full read-only format capabilities (resolutions, frame-rate ranges, pixel formats) for an exact camera ID without opening a stream."
+    )]
+    async fn probe_camera(
+        &self,
+        Parameters(req): Parameters<Request>,
+    ) -> std::result::Result<CallToolResult, ErrorData> {
+        Ok(
+            tokio::task::spawn_blocking(move || match probe_capabilities(&req.camera_id) {
+                Ok(v) => CallToolResult::structured(envelope(Ok(v))),
+                Err(e) => fail(e),
+            })
+            .await
+            .unwrap_or_else(|_| fail("worker")),
+        )
+    }
     #[tool(description = "Return a verified PNG from one explicitly selected camera.")]
     async fn capture_image(
         &self,
