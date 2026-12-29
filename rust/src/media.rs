@@ -242,6 +242,7 @@ pub fn checked_save(
             "encoding_started",
             json!({"frames": count, "width": w, "height": h}),
         );
+        let job = win_os::ChildJob::new().ok();
         let mut child = Command::new(health::tool("ffmpeg")?)
             .current_dir(tmp.path())
             .args([
@@ -263,6 +264,9 @@ pub fn checked_save(
             ])
             .spawn()
             .map_err(|_| "ffmpeg_missing")?;
+        if let Some(ref j) = job {
+            let _ = j.assign(&child);
+        }
         let encode_start = Instant::now();
         let timeout = Duration::from_secs((seconds as u64 * 5).max(15));
         let mut last_hb = Instant::now();

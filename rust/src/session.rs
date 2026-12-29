@@ -8,9 +8,19 @@ use std::{
     thread,
 };
 
+use std::sync::{Mutex, OnceLock};
+
+fn machine() -> &'static Mutex<lease_sm::LeaseMachine> {
+    static SM: OnceLock<Mutex<lease_sm::LeaseMachine>> = OnceLock::new();
+    SM.get_or_init(|| Mutex::new(lease_sm::LeaseMachine::new()))
+}
+
 pub struct Lease {
+    _kernel: win_os::KernelMutex,
     _file: File,
+    job: Option<win_os::ChildJob>,
     indicator: Option<Child>,
+    epoch: u64,
 }
 fn lock(file: PathBuf) -> Result<File> {
     let f = File::options()
@@ -113,9 +123,40 @@ impl Lease {
         if stop_requested_at(&home.join(".agentwebcam-stop.signal")) {
             return Err("revoked");
         }
+        let kernel = win_os::KernelMutex::try_acquire("AgentWebCam-Capture-Mutex")?;
+        if kernel.recovered_abandoned {
+            events::emit("lock_recovered", json!({"scope": kernel.scope}));
+        }
+        let file = lock(home.join(".agentwebcam-capture.lock"))?;
+        let job = win_os::ChildJob::new().ok();
+        let req_id = format!(
+            "{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        );
+        let epoch = match machine().lock() {
+            Ok(mut sm) => {
+                // Local CLI/GUI callers start in Idle; reset stale state if needed via explicit transition.
+                match sm.apply(lease_sm::Event::Request {
+                    request_id: req_id,
+                    actor: lease_sm::Actor::Automation("local".into()),
+                }) {
+                    Ok(lease_sm::Effect::PromptConsent { epoch }) => epoch,
+                    Ok(lease_sm::Effect::BeginCapture { epoch }) => epoch,
+                    _ => 0,
+                }
+            }
+            Err(_) => 0,
+        };
         Ok(Self {
-            _file: lock(home.join(".agentwebcam-capture.lock"))?,
+            _kernel: kernel,
+            _file: file,
+            job,
             indicator: None,
+            epoch,
         })
     }
     pub fn request(id: &str, origin: &str, operation: &str) -> Result<Self> {
@@ -128,7 +169,7 @@ impl Lease {
         let mut lease = Self::local()?;
         events::emit(
             "lock_acquired",
-            json!({"origin": origin, "camera_count": ids.len()}),
+            json!({"origin": origin, "camera_count": ids.len(), "epoch": lease.epoch, "lock_scope": lease._kernel.scope}),
         );
         let all = devices()?;
         let mut approved = Vec::with_capacity(ids.len());
@@ -145,6 +186,9 @@ impl Lease {
             .spawn()
             .map_err(|_| "indicator_unavailable")?;
         let out = child.stdout.take().unwrap();
+        if let Some(ref job) = lease.job {
+            let _ = job.assign(&child);
+        }
         lease.indicator = Some(child);
         let title = format!("{} · PID {} · {}", origin, std::process::id(), operation);
         let label = labels.join("\n");
@@ -221,6 +265,11 @@ impl Drop for Lease {
             drop(c.stdin.take());
             let _ = c.kill();
             let _ = c.wait();
+        }
+        if self.epoch > 0 {
+            if let Ok(mut sm) = machine().lock() {
+                let _ = sm.apply(lease_sm::Event::Release { epoch: self.epoch });
+            }
         }
     }
 }
