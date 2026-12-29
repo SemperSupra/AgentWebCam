@@ -77,11 +77,42 @@ pub fn friendly_labels(items: &[(String, String)]) -> Vec<String> {
         .collect()
 }
 
+fn stop_signal_path() -> Result<PathBuf> {
+    let home = std::env::home_dir()
+        .filter(|p| p.is_absolute())
+        .ok_or("lock_unavailable")?;
+    Ok(home.join(".agentwebcam-stop.signal"))
+}
+
+pub fn stop_requested_at(path: &std::path::Path) -> bool {
+    path.exists()
+}
+
+pub fn request_global_stop() -> Result<Value> {
+    let path = stop_signal_path()?;
+    std::fs::write(&path, b"stop\n").map_err(|_| "stop_unavailable")?;
+    events::emit("global_stop_set", json!({"path": path}));
+    Ok(json!({"global_stop": true, "path": path}))
+}
+
+pub fn clear_global_stop() -> Result<Value> {
+    let path = stop_signal_path()?;
+    let existed = path.exists();
+    if existed {
+        std::fs::remove_file(&path).map_err(|_| "stop_unavailable")?;
+    }
+    events::emit("global_stop_cleared", json!({"was_set": existed}));
+    Ok(json!({"global_stop": false, "was_set": existed}))
+}
+
 impl Lease {
     pub fn local() -> Result<Self> {
         let home = std::env::home_dir()
             .filter(|p| p.is_absolute())
             .ok_or("lock_unavailable")?;
+        if stop_requested_at(&home.join(".agentwebcam-stop.signal")) {
+            return Err("revoked");
+        }
         Ok(Self {
             _file: lock(home.join(".agentwebcam-capture.lock"))?,
             indicator: None,
@@ -170,6 +201,12 @@ impl Lease {
         Ok(lease)
     }
     pub fn check(&mut self) -> Result<()> {
+        if let Ok(p) = stop_signal_path() {
+            if stop_requested_at(&p) {
+                events::emit("revoked", json!({"reason": "global_stop"}));
+                return Err("revoked");
+            }
+        }
         if let Some(child) = &mut self.indicator {
             if !matches!(child.try_wait(), Ok(None)) {
                 return Err("revoked");
@@ -320,5 +357,15 @@ mod tests {
         assert!(labels[2].starts_with("Integrated Webcam (#2 · "));
         assert_ne!(labels[1], labels[2]);
         assert!(!labels[0].contains("vid_"));
+    }
+    #[test]
+    fn global_stop_signal_preempts() {
+        let d = tempfile::tempdir().unwrap();
+        let sig = d.path().join("stop.signal");
+        assert!(!stop_requested_at(&sig));
+        std::fs::write(&sig, b"stop").unwrap();
+        assert!(stop_requested_at(&sig));
+        std::fs::remove_file(&sig).unwrap();
+        assert!(!stop_requested_at(&sig));
     }
 }

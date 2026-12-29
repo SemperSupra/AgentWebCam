@@ -6,6 +6,7 @@ mod operator;
 mod server;
 mod session;
 mod topology;
+mod vantages;
 use cameras::{Device, Error, PixelFormat, StreamConfig};
 use clap::{Parser, Subcommand};
 use serde_json::{Value, json};
@@ -46,6 +47,15 @@ enum Action {
         #[arg(long)]
         tree: bool,
     },
+    /// Manage persistent named vantage profiles (survive USB port moves via VID/PID).
+    Vantage {
+        #[command(subcommand)]
+        op: VantageOp,
+    },
+    /// Set the global stop signal so all active CLI/MCP captures preempt immediately.
+    Stop,
+    /// Clear the global stop signal to allow new consented captures.
+    Resume,
     /// Probe full read-only format capabilities for an explicit device ID without opening a stream.
     Capabilities {
         #[arg(long)]
@@ -91,6 +101,28 @@ enum Action {
     },
     /// Local MCP over stdio. List devices and return PNG snapshots inline.
     Mcp,
+}
+#[derive(Subcommand)]
+enum VantageOp {
+    Save {
+        #[arg(long)]
+        name: String,
+        #[arg(long = "camera", required = true)]
+        cameras: Vec<String>,
+        #[arg(long)]
+        match_format: bool,
+        #[arg(long)]
+        max_mbps: Option<f64>,
+    },
+    List,
+    Show {
+        #[arg(long)]
+        name: String,
+    },
+    Remove {
+        #[arg(long)]
+        name: String,
+    },
 }
 fn backend(e: Error) -> &'static str {
     match e {
@@ -299,6 +331,24 @@ fn run(a: Action) -> Result<Value> {
         Action::Indicator => unreachable!(),
         Action::List => list(),
         Action::Topology { tree: _ } => topology::probe_topology(),
+        Action::Vantage { op } => match op {
+            VantageOp::Save {
+                name,
+                cameras,
+                match_format,
+                max_mbps,
+            } => vantages::save_profile(vantages::VantageProfile {
+                name,
+                cameras,
+                match_format,
+                max_mbps,
+            }),
+            VantageOp::List => vantages::list_profiles(),
+            VantageOp::Show { name } => vantages::show_profile(&name),
+            VantageOp::Remove { name } => vantages::remove_profile(&name),
+        },
+        Action::Stop => session::request_global_stop(),
+        Action::Resume => session::clear_global_stop(),
         Action::Capabilities { camera } => probe_capabilities(&camera),
         Action::Multiview {
             cameras,

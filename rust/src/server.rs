@@ -101,6 +101,17 @@ impl Server {
             .unwrap_or_else(|_| fail("worker")),
         )
     }
+    #[tool(description = "List persistent named vantage profiles stored on this host.")]
+    async fn list_vantages(&self) -> std::result::Result<CallToolResult, ErrorData> {
+        Ok(
+            tokio::task::spawn_blocking(|| match vantages::list_profiles() {
+                Ok(v) => CallToolResult::structured(envelope(Ok(v))),
+                Err(e) => fail(e),
+            })
+            .await
+            .unwrap_or_else(|_| fail("worker")),
+        )
+    }
     #[tool(description = "Return a verified PNG from one explicitly selected camera.")]
     async fn capture_image(
         &self,
