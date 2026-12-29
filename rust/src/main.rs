@@ -48,6 +48,9 @@ enum Action {
         /// Force all cameras into a single common format/mode intersection.
         #[arg(long)]
         match_format: bool,
+        /// Optional aggregate USB bandwidth cap in Mbps (e.g. 280 for USB 2.0 hubs).
+        #[arg(long)]
+        max_mbps: Option<f64>,
         /// Optional output PNG path. Omit for read-only negotiation plan.
         #[arg(long)]
         output: Option<PathBuf>,
@@ -288,10 +291,11 @@ fn run(a: Action) -> Result<Value> {
         Action::Multiview {
             cameras,
             match_format,
+            max_mbps,
             output,
         } => match output {
-            Some(path) => multiview::capture_multiview(&cameras, match_format, None, &path),
-            None => multiview::plan(&cameras, match_format, None),
+            Some(path) => multiview::capture_multiview(&cameras, match_format, None, max_mbps, &path),
+            None => multiview::plan(&cameras, match_format, None, max_mbps),
         },
         Action::Snap { camera, output } => media::capture(&output, 0, &camera, "CLI"),
         Action::Record {
@@ -309,7 +313,7 @@ fn envelope(v: Result<Value>) -> Value {
     match v {
         Ok(data) => json!({"version":1,"ok":true,"data":data}),
         Err(code) => {
-            json!({"version":1,"ok":false,"error":code,"retry":match code{"approval_required"=>"obtain local permission before retrying","device_changed"=>"list devices again and request new local approval","no_common_format"=>"disable --match-format to let cameras vary independently","invalid_format"=>"use <id> or <id>:<W>x<H>@<fps>:<fmt>","revoked"=>"stop and consult the operator","exists"=>"choose a new path","permission_denied"=>"check local camera permissions","busy"=>"release the other camera owner","invalid_output"=>"check extension and parent directory",_=>"check source and dependencies, then list again"}})
+            json!({"version":1,"ok":false,"error":code,"retry":match code{"approval_required"=>"obtain local permission before retrying","device_changed"=>"list devices again and request new local approval","bandwidth_exceeded"=>"raise --max-mbps, switch to mjpeg, or lower resolution/fps","no_common_format"=>"disable --match-format to let cameras vary independently","invalid_format"=>"use <id> or <id>:<W>x<H>@<fps>:<fmt>","revoked"=>"stop and consult the operator","exists"=>"choose a new path","permission_denied"=>"check local camera permissions","busy"=>"release the other camera owner","invalid_output"=>"check extension and parent directory",_=>"check source and dependencies, then list again"}})
         }
     }
 }

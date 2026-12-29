@@ -29,6 +29,8 @@ struct MultiviewPlan {
     cameras: Vec<String>,
     #[serde(default)]
     match_format: bool,
+    #[serde(default)]
+    max_mbps: Option<f64>,
 }
 #[derive(Clone)]
 struct Server;
@@ -77,7 +79,7 @@ impl Server {
     ) -> std::result::Result<CallToolResult, ErrorData> {
         Ok(
             tokio::task::spawn_blocking(move || {
-                match multiview::plan(&req.cameras, req.match_format, None) {
+                match multiview::plan(&req.cameras, req.match_format, None, req.max_mbps) {
                     Ok(v) => CallToolResult::structured(envelope(Ok(v))),
                     Err(e) => fail(e),
                 }

@@ -160,19 +160,113 @@ pub fn resolve_modes(
     Ok(selected)
 }
 
+pub fn estimated_mbps(m: &ModeKey) -> f64 {
+    let bpp = match m.pixel_format {
+        "yuyv" => 16.0,
+        "nv12" => 12.0,
+        "rgb8" => 24.0,
+        "rgba8" | "bgra8" => 32.0,
+        // Conservative peak for UVC MJPEG streams.
+        "mjpeg" => 1.8,
+        _ => 16.0,
+    };
+    (m.width as f64 * m.height as f64 * m.fps as f64 * bpp) / 1_000_000.0
+}
+
+pub const USB2_USABLE_MBPS: f64 = 280.0;
+pub const USB3_USABLE_MBPS: f64 = 3200.0;
+
 fn mode_json(m: &ModeKey) -> Value {
+    let mbps = (estimated_mbps(m) * 10.0).round() / 10.0;
     json!({
         "width": m.width,
         "height": m.height,
         "fps": m.fps,
         "pixel_format": m.pixel_format,
+        "estimated_mbps": mbps,
     })
+}
+
+pub fn resolve_modes_with_budget(
+    specs: &[CameraSpec],
+    available: &[Vec<ModeKey>],
+    match_format: bool,
+    requested_common: Option<&ModeKey>,
+    max_mbps: Option<f64>,
+) -> Result<Vec<ModeKey>> {
+    if let Some(cap) = max_mbps {
+        if cap <= 0.0 || !cap.is_finite() {
+            return Err("invalid_format");
+        }
+        if match_format || requested_common.is_some() {
+            if specs.iter().any(|s| s.override_mode.is_some()) {
+                return Err("invalid_format");
+            }
+            let common = common_modes(available);
+            if common.is_empty() {
+                return Err("no_common_format");
+            }
+            let per_cam_cap = cap / specs.len() as f64;
+            let chosen = match requested_common {
+                Some(req) => {
+                    if estimated_mbps(req) > per_cam_cap {
+                        return Err("bandwidth_exceeded");
+                    }
+                    common
+                        .iter()
+                        .find(|m| *m == req)
+                        .cloned()
+                        .ok_or("no_common_format")?
+                }
+                None => common
+                    .into_iter()
+                    .find(|m| estimated_mbps(m) <= per_cam_cap)
+                    .ok_or("bandwidth_exceeded")?,
+            };
+            return Ok(vec![chosen; specs.len()]);
+        }
+        // Independent budget-aware selection: satisfy explicit overrides first, then fit remaining.
+        let mut chosen = Vec::with_capacity(specs.len());
+        let mut used = 0.0;
+        let remaining_auto = specs.iter().filter(|s| s.override_mode.is_none()).count();
+        for (spec, modes) in specs.iter().zip(available.iter()) {
+            let m = match &spec.override_mode {
+                Some(req) => modes
+                    .iter()
+                    .find(|m| *m == req)
+                    .cloned()
+                    .ok_or("no_format")?,
+                None => {
+                    let fair_share = ((cap - used) / remaining_auto.max(1) as f64).max(0.0);
+                    let mut sorted = modes.to_vec();
+                    sorted.sort_by(|a, b| {
+                        (b.width as u64 * b.height as u64)
+                            .cmp(&(a.width as u64 * a.height as u64))
+                            .then_with(|| b.fps.cmp(&a.fps))
+                            .then_with(|| (a.pixel_format != "mjpeg").cmp(&(b.pixel_format != "mjpeg")))
+                    });
+                    sorted
+                        .into_iter()
+                        .find(|m| estimated_mbps(m) <= fair_share)
+                        .ok_or("bandwidth_exceeded")?
+                }
+            };
+            used += estimated_mbps(&m);
+            chosen.push(m);
+        }
+        if used > cap {
+            return Err("bandwidth_exceeded");
+        }
+        return Ok(chosen);
+    }
+    resolve_modes(specs, available, match_format, requested_common)
 }
 
 pub fn plan(
     raw_specs: &[String],
     match_format: bool,
     shared_mode: Option<ModeKey>,
+    max_mbps: Option<f64>,
 ) -> Result<Value> {
     if raw_specs.is_empty() {
         return Err("invalid_id");
@@ -197,7 +291,24 @@ pub fn plan(
         available_modes.push(modes);
     }
     let common = common_modes(&available_modes);
-    let chosen = resolve_modes(&specs, &available_modes, match_format, shared_mode.as_ref())?;
+    let chosen = resolve_modes_with_budget(
+        &specs,
+        &available_modes,
+        match_format,
+        shared_mode.as_ref(),
+        max_mbps,
+    )?;
+    let total_mbps: f64 = chosen.iter().map(estimated_mbps).sum();
+    let total_rounded = (total_mbps * 10.0).round() / 10.0;
+    let usb2_ok = total_mbps <= USB2_USABLE_MBPS;
+    let usb3_ok = total_mbps <= USB3_USABLE_MBPS;
+    let hint = if !usb3_ok {
+        Some("Exceeds conservative USB 3.0 budget; switch to mjpeg or lower resolution/fps (or pass --max-mbps 2800).")
+    } else if !usb2_ok {
+        Some("Fits USB 3.0 SuperSpeed but exceeds USB 2.0 High-Speed budget (~280 Mbps). On a shared USB 2.0 hub, prefer mjpeg or pass --max-mbps 280.")
+    } else {
+        None
+    };
     let cameras_json: Vec<Value> = resolved_devices
         .iter()
         .zip(chosen.iter())
@@ -212,6 +323,11 @@ pub fn plan(
     Ok(json!({
         "match_format": match_format || shared_mode.is_some(),
         "common_mode_count": common.len(),
+        "max_mbps": max_mbps,
+        "total_estimated_mbps": total_rounded,
+        "usb2_compatible": usb2_ok,
+        "usb3_compatible": usb3_ok,
+        "bandwidth_hint": hint,
         "cameras": cameras_json,
     }))
 }
@@ -275,6 +391,7 @@ pub fn capture_multiview(
     raw_specs: &[String],
     match_format: bool,
     shared_mode: Option<ModeKey>,
+    max_mbps: Option<f64>,
     output: &Path,
 ) -> Result<Value> {
     if output.extension().and_then(|s| s.to_str()) != Some("png") {
@@ -287,7 +404,7 @@ pub fn capture_multiview(
         .iter()
         .map(|s| parse_spec(s))
         .collect::<Result<Vec<_>>>()?;
-    let plan_val = plan(raw_specs, match_format, shared_mode)?;
+    let plan_val = plan(raw_specs, match_format, shared_mode, max_mbps)?;
     let chosen_modes = plan_val["cameras"]
         .as_array()
         .ok_or("backend_error")?
@@ -477,5 +594,35 @@ mod tests {
         let out = stitch_horizontal(&[a, b]).unwrap();
         assert_eq!((out.w, out.h), (320, 120));
         assert_eq!(out.rgb.len(), (320 * 120 * 3) as usize);
+    }
+
+    #[test]
+    fn usb_bandwidth_budget_selects_compatible_modes() {
+        let brio = vec![
+            mk(4096, 2160, 30, "mjpeg"),
+            mk(1280, 720, 30, "mjpeg"),
+            mk(640, 480, 30, "yuyv"),
+        ];
+        let integ = vec![
+            mk(1280, 720, 30, "mjpeg"),
+            mk(1280, 720, 30, "nv12"),
+            mk(640, 480, 30, "yuyv"),
+        ];
+        let specs = vec![parse_spec("brio").unwrap(), parse_spec("integ").unwrap()];
+        // Unconstrained independent picks 4K MJPEG (~478 Mbps) + 720p MJPEG (~50 Mbps)
+        assert!(estimated_mbps(&mk(4096, 2160, 30, "mjpeg")) > USB2_USABLE_MBPS);
+        assert!(estimated_mbps(&mk(1280, 720, 30, "mjpeg")) * 2.0 <= USB2_USABLE_MBPS);
+
+        // Under USB 2.0 budget (280 Mbps), independent downgrades BRIO from 4K to 720p MJPEG
+        let capped =
+            resolve_modes_with_budget(&specs, &[brio.clone(), integ.clone()], false, None, Some(280.0))
+                .unwrap();
+        assert_eq!(capped, vec![mk(1280, 720, 30, "mjpeg"), mk(1280, 720, 30, "mjpeg")]);
+
+        // Impossible cap fails closed
+        assert_eq!(
+            resolve_modes_with_budget(&specs, &[brio, integ], true, None, Some(10.0)),
+            Err("bandwidth_exceeded")
+        );
     }
 }
