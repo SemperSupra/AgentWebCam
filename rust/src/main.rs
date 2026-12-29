@@ -2,6 +2,8 @@ mod audio;
 mod controls;
 mod events;
 mod health;
+#[allow(dead_code)]
+mod lease_sm;
 mod media;
 mod multiview;
 mod operator;
