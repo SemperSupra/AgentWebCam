@@ -2,10 +2,12 @@
 param([Parameter(Mandatory)][string]$Application,[string]$Cache=$env:TEMP)
 $ErrorActionPreference='Stop'
 $Application=(Resolve-Path -LiteralPath $Application).Path
+$hdr=[IO.File]::ReadAllBytes($Application)
+if ($hdr.Length -lt 2 -or $hdr[0] -ne 0x4D -or $hdr[1] -ne 0x5A) {throw "Application is not a valid Windows PE executable: $Application"}
 function Get-PinnedArchive($Url,$Sha) {
   $dest=Join-Path $Cache ($Sha+[IO.Path]::GetExtension($Url))
   if (!(Test-Path -LiteralPath $dest)) { Invoke-WebRequest -UseBasicParsing $Url -OutFile $dest }
-  if ((Get-FileHash $dest).Hash -ne $Sha) {throw "Digest mismatch for $Url"}
+  if ((Get-FileHash $dest -Algorithm SHA256).Hash.ToLowerInvariant() -ne $Sha.ToLowerInvariant()) {throw "Digest mismatch for $Url"}
   return $dest
 }
 $media=Get-PinnedArchive 'https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-12-27-12-42/ffmpeg-n8.1.4-49-gaa9f7a5289-win64-lgpl-8.1.zip' 'ae34a86fcfe3f81ecbe611890fd3bcc77ce0f9cf2005dedac19d5d14fd8297b5'

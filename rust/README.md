@@ -45,3 +45,14 @@ To enable recording only, set AGENTWEBCAM_RECORD_DIR to an existing absolute dir
 ## Verification
 
 Run cargo test --locked, then cargo test --locked -- --include-ignored with FFmpeg on PATH. The GUI test drives egui offscreen with synthetic frames. For native acceptance, run the packaged application on a clean Windows workstation, check two same-named cameras against a changing clock, exercise disconnect during capture, permissions, busy devices, stale frames, rapid switching, cancellation and repeated teardown. Retain private evidence by opaque ID. No unattended use until accepted.
+
+## Alpha 4 CLI & MCP Additions
+
+- `agentwebcam capabilities --camera <id>` / MCP `probe_camera`: full read-only formats, FPS ranges, pixel formats, and hardware control ranges (PTZ, focus, exposure, white balance, image adjustments).
+- `agentwebcam topology [--tree]` / MCP `usb_topology`: USB hub/chained-hub/root-hub/host-controller tree with paired composite audio input/output/media endpoints.
+- `agentwebcam multiview --camera <spec>... [--match-format] [--max-mbps <N>] [--output <path.png>]` / MCP `plan_multiview`: 1-click atomic consent, concurrent `barrier_latch` sync, matched or independent modes, and USB 2.0/3.0 bandwidth estimation.
+- `agentwebcam vantage {save,list,show,remove}` / MCP `list_vantages`: persistent named vantage profiles surviving USB port moves via `VID_XXXX&PID_YYYY`.
+- `agentwebcam control {get,set,reset} --camera <id>` / MCP `get_camera_controls` & `set_camera_controls`: read-only or range-validated consented hardware controls.
+- `agentwebcam record --camera <id> --seconds <1..10> --output <path.mp4> [--audio] [--audio-device <name>]`: silent by default; explicit `--audio` discloses the paired mic in the consent prompt and muxes 48 kHz AAC.
+- `agentwebcam stop` / `agentwebcam resume`: global stop signal preempting active CLI/MCP leases.
+- Global `--events`: streams structured JSONL lifecycle and 1-second heartbeat events to stderr while keeping stdout a single clean JSON envelope.
