@@ -44,6 +44,39 @@ fn verify_device_match(
     }
     Ok(())
 }
+fn short_id_tag(id: &str) -> String {
+    let mut hash: u32 = 2166136261;
+    for b in id.bytes() {
+        hash ^= b as u32;
+        hash = hash.wrapping_mul(16777619);
+    }
+    format!("{hash:06x}").chars().take(6).collect()
+}
+
+/// Formats human-friendly labels for a list of `(id, name)` pairs.
+/// Unique names render cleanly as just `name`; duplicate names add a short `#N · xxxxxx` tag.
+pub fn friendly_labels(items: &[(String, String)]) -> Vec<String> {
+    let mut counts = std::collections::HashMap::<&str, usize>::new();
+    for (_, name) in items {
+        *counts.entry(name.as_str()).or_insert(0) += 1;
+    }
+    let mut seen = std::collections::HashMap::<&str, usize>::new();
+    items
+        .iter()
+        .map(|(id, name)| {
+            let clean = name.trim();
+            let base = if clean.is_empty() { "Camera" } else { clean };
+            if counts.get(name.as_str()).copied().unwrap_or(0) > 1 {
+                let n = seen.entry(name.as_str()).or_insert(0);
+                *n += 1;
+                format!("{base} (#{n} · {})", short_id_tag(id))
+            } else {
+                base.to_string()
+            }
+        })
+        .collect()
+}
+
 impl Lease {
     pub fn local() -> Result<Self> {
         let home = std::env::home_dir()
@@ -64,12 +97,11 @@ impl Lease {
         let mut lease = Self::local()?;
         let all = devices()?;
         let mut approved = Vec::with_capacity(ids.len());
-        let mut labels = Vec::with_capacity(ids.len());
         for id in ids {
             let device = unique(all.iter().filter(|d| d.id.0 == *id))?;
             approved.push((id.clone(), device.name.clone()));
-            labels.push(format!("{} · {}", device.name, id));
         }
+        let labels = friendly_labels(&approved);
         let exe = std::env::current_exe().map_err(|_| "indicator_unavailable")?;
         let mut child = Command::new(exe)
             .arg("indicator")
@@ -240,5 +272,19 @@ mod tests {
             verify_device_match("cam-1", "Studio Cam", dup.into_iter()),
             Err("ambiguous_id")
         );
+    }
+    #[test]
+    fn friendly_labels_hide_raw_paths_and_disambiguate_duplicates() {
+        let items = vec![
+            (r"\\?\usb#vid_046d&pid_085e\global".into(), "Logitech BRIO".into()),
+            (r"\\?\usb#vid_0bda&a\global".into(), "Integrated Webcam".into()),
+            (r"\\?\usb#vid_0bda&b\global".into(), "Integrated Webcam".into()),
+        ];
+        let labels = friendly_labels(&items);
+        assert_eq!(labels[0], "Logitech BRIO");
+        assert!(labels[1].starts_with("Integrated Webcam (#1 · "));
+        assert!(labels[2].starts_with("Integrated Webcam (#2 · "));
+        assert_ne!(labels[1], labels[2]);
+        assert!(!labels[0].contains("vid_"));
     }
 }

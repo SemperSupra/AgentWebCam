@@ -298,21 +298,18 @@ impl Panel {
                 ui.add_space(15.);
                 ui.strong("Source");
                 if !self.demo {
+                    let labels = session::friendly_labels(&self.choices);
                     ui.add_enabled_ui(idle, |ui| {
                         egui::ComboBox::from_id_salt("source")
                             .width(224.)
                             .selected_text(
                                 self.selected
-                                    .map(|i| self.choices[i].1.as_str())
+                                    .map(|i| labels[i].as_str())
                                     .unwrap_or("Choose camera"),
                             )
                             .show_ui(ui, |ui| {
-                                for (i, (id, name)) in self.choices.iter().enumerate() {
-                                    ui.selectable_value(
-                                        &mut self.selected,
-                                        Some(i),
-                                        format!("{name} · {id}"),
-                                    );
+                                for (i, label) in labels.iter().enumerate() {
+                                    ui.selectable_value(&mut self.selected, Some(i), label);
                                 }
                             });
                         if ui.button("Rescan").clicked() {
