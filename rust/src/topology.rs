@@ -362,6 +362,71 @@ pub fn format_tree(report: &Value) -> String {
     out
 }
 
+pub fn list_all_audio_endpoints() -> Result<Value> {
+    #[cfg(windows)]
+    {
+        let out = std::process::Command::new("pnputil")
+            .args(["/enum-devices", "/connected", "/relations"])
+            .output()
+            .map_err(|_| "topology_unavailable")?;
+        if !out.status.success() {
+            return Err("topology_unavailable");
+        }
+        let text = String::from_utf8_lossy(&out.stdout);
+        let map = parse_pnputil_relations(&text);
+        let cam_items: Vec<(String, String)> = devices()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|d| (d.id.0, d.name))
+            .collect();
+        let report = build_report(&cam_items, &map);
+        let mut paired_map = HashMap::<String, String>::new();
+        if let Some(cams) = report["cameras"].as_array() {
+            for c in cams {
+                let cname = c["name"].as_str().unwrap_or("Camera").to_string();
+                for k in ["audio_inputs", "audio_outputs"] {
+                    if let Some(arr) = c[k].as_array() {
+                        for ep in arr {
+                            if let Some(s) = ep.as_str() {
+                                paired_map.insert(s.to_string(), cname.clone());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let mut inputs = Vec::new();
+        let mut outputs = Vec::new();
+        for node in map.values() {
+            if let Some(kind) = classify_audio_endpoint(node) {
+                if kind == "input" || kind == "output" {
+                    let paired_with = paired_map.get(&node.description).cloned();
+                    let entry = json!({
+                        "name": node.description,
+                        "paired": paired_with.is_some(),
+                        "paired_camera": paired_with,
+                    });
+                    if kind == "input" {
+                        inputs.push(entry);
+                    } else {
+                        outputs.push(entry);
+                    }
+                }
+            }
+        }
+        inputs.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+        outputs.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+        return Ok(json!({
+            "inputs": inputs,
+            "outputs": outputs,
+        }));
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(json!({"inputs": [], "outputs": []}))
+    }
+}
+
 pub fn probe_topology() -> Result<Value> {
     let camera_items: Vec<(String, String)> = devices()?
         .into_iter()

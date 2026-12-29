@@ -118,6 +118,19 @@ impl Server {
         )
     }
     #[tool(
+        description = "List all connected audio input/output endpoints (standalone and camera-paired) without opening a device."
+    )]
+    async fn list_audio_endpoints(&self) -> std::result::Result<CallToolResult, ErrorData> {
+        Ok(
+            tokio::task::spawn_blocking(|| match topology::list_all_audio_endpoints() {
+                Ok(v) => CallToolResult::structured(envelope(Ok(v))),
+                Err(e) => fail(e),
+            })
+            .await
+            .unwrap_or_else(|_| fail("worker")),
+        )
+    }
+    #[tool(
         description = "Read current hardware camera control values (PTZ, focus, exposure, white balance, image adjustments) without opening a stream."
     )]
     async fn get_camera_controls(

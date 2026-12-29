@@ -9,6 +9,12 @@ pub struct VantageProfile {
     pub match_format: bool,
     #[serde(default)]
     pub max_mbps: Option<f64>,
+    #[serde(default)]
+    pub audio_enabled: bool,
+    #[serde(default)]
+    pub audio_device: Option<String>,
+    #[serde(default)]
+    pub controls: BTreeMap<String, serde_json::Value>,
 }
 
 fn default_store_path() -> Result<PathBuf> {
@@ -125,6 +131,77 @@ pub fn remove_profile(name: &str) -> Result<Value> {
     Ok(json!({"removed": name.trim()}))
 }
 
+pub fn update_profile(
+    name: &str,
+    cameras: Option<Vec<String>>,
+    match_format: Option<bool>,
+    max_mbps: Option<f64>,
+    audio_enabled: Option<bool>,
+    audio_device: Option<String>,
+) -> Result<Value> {
+    let path = default_store_path()?;
+    let mut map = load_from(&path)?;
+    let key = name.trim().to_string();
+    let p = map.get_mut(&key).ok_or("vantage_not_found")?;
+    if let Some(c) = cameras {
+        if c.is_empty() {
+            return Err("invalid_id");
+        }
+        p.cameras = c;
+    }
+    if let Some(m) = match_format {
+        p.match_format = m;
+    }
+    if let Some(cap) = max_mbps {
+        p.max_mbps = Some(cap);
+    }
+    if let Some(a) = audio_enabled {
+        p.audio_enabled = a;
+    }
+    if let Some(dev) = audio_device {
+        p.audio_device = if dev.trim().is_empty() {
+            None
+        } else {
+            Some(dev)
+        };
+    }
+    let updated = p.clone();
+    save_to(&path, &map)?;
+    Ok(json!({"updated": key, "profile": updated}))
+}
+
+/// Safely switches to a saved vantage profile: resolves every camera (surviving USB port moves),
+/// validates the full multiview & USB bandwidth plan BEFORE requesting one atomic consent prompt.
+pub fn activate_profile(name: &str) -> Result<Value> {
+    let path = default_store_path()?;
+    let map = load_from(&path)?;
+    let p = map.get(name.trim()).ok_or("vantage_not_found")?;
+    let live: Vec<(String, String)> = devices()?.into_iter().map(|d| (d.id.0, d.name)).collect();
+    let mut resolved_specs = Vec::with_capacity(p.cameras.len());
+    let mut resolved_ids = Vec::with_capacity(p.cameras.len());
+    for raw in &p.cameras {
+        let parsed = multiview::parse_spec(raw)?;
+        let live_id = resolve_camera_id(&parsed.id, &live)?;
+        let spec = match parsed.override_mode {
+            Some(m) => format!("{live_id}:{}x{}@{}:{}", m.width, m.height, m.fps, m.pixel_format),
+            None => live_id.clone(),
+        };
+        resolved_ids.push(live_id);
+        resolved_specs.push(spec);
+    }
+    // Validate format negotiation & USB bandwidth budget before mutating anything or prompting.
+    let plan = multiview::plan(&resolved_specs, p.match_format, None, p.max_mbps)?;
+    events::emit(
+        "profile_activated",
+        json!({"name": p.name, "camera_count": resolved_ids.len(), "match_format": p.match_format}),
+    );
+    Ok(json!({
+        "activated": p.name,
+        "profile": p,
+        "plan": plan,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -141,6 +218,9 @@ mod tests {
                 cameras: vec![r"\\?\usb#vid_046d&pid_085e&mi_00#old_port\global".into()],
                 match_format: true,
                 max_mbps: Some(280.0),
+                audio_enabled: false,
+                audio_device: None,
+                controls: BTreeMap::new(),
             },
         );
         save_to(&path, &map).unwrap();

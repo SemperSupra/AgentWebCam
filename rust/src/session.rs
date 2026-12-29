@@ -162,6 +162,47 @@ impl Lease {
     pub fn request(id: &str, origin: &str, operation: &str) -> Result<Self> {
         Self::request_many(&[id.to_string()], origin, operation)
     }
+    /// Acquires the exclusive lease and requests local human approval for standalone audio (no camera).
+    pub fn request_audio(device_name: &str, origin: &str, operation: &str) -> Result<Self> {
+        let mut lease = Self::local()?;
+        events::emit(
+            "lock_acquired",
+            json!({"origin": origin, "audio_device": device_name, "epoch": lease.epoch, "lock_scope": lease._kernel.scope}),
+        );
+        let exe = std::env::current_exe().map_err(|_| "indicator_unavailable")?;
+        let mut child = Command::new(exe)
+            .arg("indicator")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .map_err(|_| "indicator_unavailable")?;
+        let out = child.stdout.take().unwrap();
+        if let Some(ref job) = lease.job {
+            let _ = job.assign(&child);
+        }
+        lease.indicator = Some(child);
+        let title = format!("{} · PID {} · {}", origin, std::process::id(), operation);
+        writeln!(
+            lease.indicator.as_mut().unwrap().stdin.as_mut().unwrap(),
+            "{}",
+            json!([title, device_name])
+        )
+        .map_err(|_| "indicator_unavailable")?;
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
+            let mut line = String::new();
+            let _ = std::io::BufReader::new(out).read_line(&mut line);
+            let _ = tx.send(line);
+        });
+        let response = rx.recv_timeout(Duration::from_secs(30));
+        if response.as_deref() != Ok("ALLOW\n") {
+            events::emit("consent_denied", json!({"audio_device": device_name}));
+            return Err("approval_required");
+        }
+        lease.check()?;
+        events::emit("consent_granted", json!({"audio_device": device_name}));
+        Ok(lease)
+    }
     pub fn request_many(ids: &[String], origin: &str, operation: &str) -> Result<Self> {
         if ids.is_empty() {
             return Err("invalid_id");
