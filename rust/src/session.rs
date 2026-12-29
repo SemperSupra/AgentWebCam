@@ -95,6 +95,10 @@ impl Lease {
             return Err("invalid_id");
         }
         let mut lease = Self::local()?;
+        events::emit(
+            "lock_acquired",
+            json!({"origin": origin, "camera_count": ids.len()}),
+        );
         let all = devices()?;
         let mut approved = Vec::with_capacity(ids.len());
         for id in ids {
@@ -125,7 +129,33 @@ impl Lease {
             let _ = std::io::BufReader::new(out).read_line(&mut line);
             let _ = tx.send(line);
         });
-        if rx.recv_timeout(Duration::from_secs(30)).as_deref() != Ok("ALLOW\n") {
+        let wait_start = Instant::now();
+        let deadline = wait_start + Duration::from_secs(30);
+        let mut last_hb = Instant::now();
+        events::emit(
+            "awaiting_consent",
+            json!({"cameras": labels, "timeout_s": 30}),
+        );
+        let response = loop {
+            match rx.recv_timeout(Duration::from_millis(250)) {
+                Ok(line) => break Ok(line),
+                Err(mpsc::RecvTimeoutError::Disconnected) => break Err("approval_required"),
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    if Instant::now() >= deadline {
+                        break Err("approval_required");
+                    }
+                    if last_hb.elapsed() >= Duration::from_secs(1) {
+                        last_hb = Instant::now();
+                        events::emit(
+                            "awaiting_consent_heartbeat",
+                            json!({"waited_s": wait_start.elapsed().as_secs()}),
+                        );
+                    }
+                }
+            }
+        };
+        if response.as_deref() != Ok("ALLOW\n") {
+            events::emit("consent_denied", json!({"cameras": labels}));
             return Err("approval_required");
         }
         lease.check()?;
@@ -133,6 +163,10 @@ impl Lease {
         for (id, approved_name) in &approved {
             verify_device_match(id, approved_name, after.iter().cloned())?;
         }
+        events::emit(
+            "consent_granted",
+            json!({"cameras": labels, "device_reverified": true}),
+        );
         Ok(lease)
     }
     pub fn check(&mut self) -> Result<()> {

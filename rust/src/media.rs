@@ -158,12 +158,25 @@ pub fn checked_save(
             verify(&std::fs::read(&dest).map_err(|_| "read")?, &im)?
         }
         age = im.received.elapsed().as_millis();
+        events::emit(
+            "capturing",
+            json!({
+                "frame": n + 1,
+                "total": count,
+                "black": dark,
+                "processing_ms": age,
+            }),
+        );
     }
     drop(next);
     let (w, h) = dims.ok_or("empty")?;
     let elapsed = start.elapsed().as_millis();
     if video {
-        let ok = Command::new(health::tool("ffmpeg")?)
+        events::emit(
+            "encoding_started",
+            json!({"frames": count, "width": w, "height": h}),
+        );
+        let mut child = Command::new(health::tool("ffmpeg")?)
             .current_dir(tmp.path())
             .args([
                 "-nostdin",
@@ -182,11 +195,47 @@ pub fn checked_save(
                 "3",
                 "candidate.mp4",
             ])
-            .status()
+            .spawn()
             .map_err(|_| "ffmpeg_missing")?;
-        if !ok.success() {
-            return Err("encode");
+        let encode_start = Instant::now();
+        let timeout = Duration::from_secs((seconds as u64 * 5).max(15));
+        let mut last_hb = Instant::now();
+        loop {
+            if let Err(e) = check() {
+                let _ = child.kill();
+                let _ = child.wait();
+                events::emit("revoked", json!({"during": "encoding"}));
+                return Err(e);
+            }
+            match child.try_wait().map_err(|_| "encode")? {
+                Some(status) => {
+                    if !status.success() {
+                        return Err("encode");
+                    }
+                    break;
+                }
+                None => {
+                    if encode_start.elapsed() >= timeout {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        events::emit(
+                            "encode_timeout",
+                            json!({"timeout_s": timeout.as_secs()}),
+                        );
+                        return Err("encode_timeout");
+                    }
+                    if last_hb.elapsed() >= Duration::from_secs(1) {
+                        last_hb = Instant::now();
+                        events::emit(
+                            "encoding_heartbeat",
+                            json!({"encode_ms": encode_start.elapsed().as_millis()}),
+                        );
+                    }
+                    std::thread::sleep(Duration::from_millis(200));
+                }
+            }
         }
+        events::emit("verifying", json!({"kind": "mp4", "frames": count}));
         check_video(&file, w, h, count)?;
     }
     // Same volume, complete and verified. Hard-link creation fails if another writer won.
@@ -203,6 +252,10 @@ pub fn checked_save(
             "publish"
         }
     })?;
+    events::emit(
+        "published",
+        json!({"path": path, "frames": count, "black": dark}),
+    );
     Ok(
         json!({"path":path,"camera":id,"synthetic":id.is_none(),"width":w,"height":h,"frames":count,"duration_ms":seconds*1000,"collection_ms":elapsed,"last_frame_processing_ms":age,"black":dark,"signal":"unknown"}),
     )

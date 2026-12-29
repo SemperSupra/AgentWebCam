@@ -430,6 +430,10 @@ pub fn capture_multiview(
     };
     let op = format!("Capture {} {}-camera multiview PNG", mode_label, specs.len());
     let mut lease = session::Lease::request_many(&ids, "CLI-MULTIVIEW", &op)?;
+    events::emit(
+        "plan_ready",
+        json!({"cameras": specs.len(), "match_format": match_format}),
+    );
     let all_devices = devices()?;
     let start = Instant::now();
     let barrier = std::sync::Barrier::new(specs.len());
@@ -479,6 +483,10 @@ pub fn capture_multiview(
                         }
                     };
                     let warmup_ms = start.elapsed().as_millis();
+                    events::emit(
+                        "camera_warm",
+                        json!({"index": idx, "warmup_ms": warmup_ms}),
+                    );
                     barrier.wait();
                     if aborted.load(std::sync::atomic::Ordering::Acquire) {
                         return Err("worker");
@@ -515,6 +523,10 @@ pub fn capture_multiview(
     let min_ms = ordered.iter().map(|(_, _, _, t)| *t).min().unwrap_or(0);
     let max_ms = ordered.iter().map(|(_, _, _, t)| *t).max().unwrap_or(0);
     let skew_ms = max_ms.saturating_sub(min_ms);
+    events::emit(
+        "barrier_latched",
+        json!({"warmup_ms": warmup_ms, "skew_ms": skew_ms, "tile_count": ordered.len()}),
+    );
     let images: Vec<Image> = ordered.into_iter().map(|(_, im, _, _)| im).collect();
     let stitched = stitch_horizontal(&images)?;
     let bytes = media::png(&stitched)?;
@@ -539,6 +551,10 @@ pub fn capture_multiview(
             "publish"
         }
     })?;
+    events::emit(
+        "published",
+        json!({"path": output, "width": stitched.w, "height": stitched.h, "skew_ms": skew_ms}),
+    );
     Ok(json!({
         "path": output,
         "width": stitched.w,

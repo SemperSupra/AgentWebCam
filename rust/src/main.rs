@@ -1,3 +1,4 @@
+mod events;
 mod health;
 mod media;
 mod multiview;
@@ -20,6 +21,9 @@ type Result<T, E = &'static str> = std::result::Result<T, E>;
     about = "Local observation. No default device and no overwrite."
 )]
 struct App {
+    /// Emit structured JSONL lifecycle and heartbeat events to stderr.
+    #[arg(long, global = true)]
+    events: bool,
     #[command(subcommand)]
     command: Action,
 }
@@ -321,12 +325,13 @@ fn envelope(v: Result<Value>) -> Value {
     match v {
         Ok(data) => json!({"version":1,"ok":true,"data":data}),
         Err(code) => {
-            json!({"version":1,"ok":false,"error":code,"retry":match code{"approval_required"=>"obtain local permission before retrying","device_changed"=>"list devices again and request new local approval","bandwidth_exceeded"=>"raise --max-mbps, switch to mjpeg, or lower resolution/fps","no_common_format"=>"disable --match-format to let cameras vary independently","invalid_format"=>"use <id> or <id>:<W>x<H>@<fps>:<fmt>","revoked"=>"stop and consult the operator","exists"=>"choose a new path","permission_denied"=>"check local camera permissions","busy"=>"release the other camera owner","invalid_output"=>"check extension and parent directory",_=>"check source and dependencies, then list again"}})
+            json!({"version":1,"ok":false,"error":code,"retry":match code{"approval_required"=>"obtain local permission before retrying","device_changed"=>"list devices again and request new local approval","encode_timeout"=>"lower clip duration or check encoder load","bandwidth_exceeded"=>"raise --max-mbps, switch to mjpeg, or lower resolution/fps","no_common_format"=>"disable --match-format to let cameras vary independently","invalid_format"=>"use <id> or <id>:<W>x<H>@<fps>:<fmt>","revoked"=>"stop and consult the operator","exists"=>"choose a new path","permission_denied"=>"check local camera permissions","busy"=>"release the other camera owner","invalid_output"=>"check extension and parent directory",_=>"check source and dependencies, then list again"}})
         }
     }
 }
 fn main() {
     let args = App::parse();
+    events::enable(args.events);
     if matches!(args.command, Action::Indicator) {
         if session::indicator().is_err() {
             std::process::exit(1)
