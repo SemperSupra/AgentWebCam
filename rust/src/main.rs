@@ -136,6 +136,9 @@ fn fresh(previous: Duration, current: Duration) -> Result<()> {
         Ok(())
     }
 }
+fn is_black(rgb: &[u8]) -> bool {
+    rgb.iter().all(|&b| b < 5)
+}
 fn source(id: &str) -> Result<impl FnMut() -> Result<Image>> {
     let cam = open(id)?;
     let read =
@@ -143,6 +146,17 @@ fn source(id: &str) -> Result<impl FnMut() -> Result<Image>> {
     let mut stamp = read(&cam)?.timestamp;
     for _ in 0..3 {
         stamp = read(&cam)?.timestamp
+    }
+    // Some USB cameras (e.g. Logitech BRIO) emit dark auto-exposure frames on cold open/replug.
+    // Perform a bounded extra warmup while still reporting `black: true` if the scene stays dark.
+    for _ in 0..8 {
+        let frame = read(&cam)?;
+        stamp = frame.timestamp;
+        if let Ok(rgb) = cameras::to_rgb8(&frame) {
+            if !is_black(&rgb) {
+                break;
+            }
+        }
     }
     Ok(move || {
         let mut frame = read(&cam)?;
@@ -247,5 +261,10 @@ mod tests {
     fn timestamps() {
         assert_eq!(fresh(Duration::ZERO, Duration::ZERO), Err("stale"));
         assert!(fresh(Duration::from_secs(1), Duration::ZERO).is_err())
+    }
+    #[test]
+    fn black_frame_detection() {
+        assert!(is_black(&[0, 1, 4, 0, 2, 3]));
+        assert!(!is_black(&[0, 1, 5, 0, 2, 3]));
     }
 }

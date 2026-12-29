@@ -19,7 +19,14 @@ fn lock(file: PathBuf) -> Result<File> {
         .write(true)
         .truncate(false)
         .open(file)
-        .map_err(|_| "lock_unavailable")?;
+        .map_err(|e| {
+            // Windows external exclusive opens (FileShare::None) raise ERROR_SHARING_VIOLATION (32).
+            if cfg!(windows) && e.raw_os_error() == Some(32) {
+                "busy"
+            } else {
+                "lock_unavailable"
+            }
+        })?;
     f.try_lock().map_err(|e| match e {
         std::fs::TryLockError::WouldBlock => "busy",
         _ => "lock_unavailable",

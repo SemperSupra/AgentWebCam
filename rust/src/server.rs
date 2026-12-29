@@ -81,7 +81,9 @@ impl Server {
                 &format!("Return {} PNGs to client", req.count),
             )?;
             let mut next = source(&req.camera_id)?;
-            let mut blocks = Vec::new();
+            let mut frames = Vec::with_capacity(req.count as usize);
+            let mut images = Vec::with_capacity(req.count as usize);
+            let mut all_black = true;
             for i in 0..req.count {
                 if i > 0 {
                     std::thread::sleep(Duration::from_millis(250))
@@ -90,12 +92,31 @@ impl Server {
                 let im = next()?;
                 let bytes = media::png(&im)?;
                 media::verify(&bytes, &im)?;
-                blocks.push(ContentBlock::image(
+                let black = is_black(&im.rgb);
+                all_black &= black;
+                frames.push(json!({
+                    "index": i,
+                    "width": im.w,
+                    "height": im.h,
+                    "black": black,
+                    "processing_ms": im.received.elapsed().as_millis(),
+                }));
+                images.push(ContentBlock::image(
                     base64::engine::general_purpose::STANDARD.encode(bytes),
                     "image/png",
                 ));
             }
             lease.check()?;
+            let report = envelope(Ok(json!({
+                "camera": req.camera_id,
+                "count": req.count,
+                "signal": "unknown",
+                "black": all_black,
+                "frames": frames,
+            })));
+            let mut blocks = Vec::with_capacity(images.len() + 1);
+            blocks.push(ContentBlock::text(report.to_string()));
+            blocks.extend(images);
             Ok(CallToolResult::success(blocks))
         })
         .await
