@@ -1,3 +1,4 @@
+mod audio;
 mod controls;
 mod events;
 mod health;
@@ -89,7 +90,7 @@ enum Action {
         #[arg(long)]
         output: PathBuf,
     },
-    /// Record a short, silent MP4. Requires ffmpeg and ffprobe.
+    /// Record a short MP4 (silent by default). Requires ffmpeg and ffprobe.
     Record {
         #[arg(long)]
         camera: String,
@@ -97,6 +98,12 @@ enum Action {
         output: PathBuf,
         #[arg(long,default_value_t=2,value_parser=clap::value_parser!(u32).range(1..=10))]
         seconds: u32,
+        /// Opt-in: record paired composite camera microphone (separate explicit consent label).
+        #[arg(long)]
+        audio: bool,
+        /// Optional explicit audio input device name (implies --audio).
+        #[arg(long)]
+        audio_device: Option<String>,
     },
     /// Synthetic pattern, no device access. PNG by default, MP4 with --video.
     SelfTest {
@@ -498,7 +505,17 @@ fn run(a: Action) -> Result<Value> {
             camera,
             output,
             seconds,
-        } => media::capture(&output, seconds, &camera, "CLI"),
+            audio,
+            audio_device,
+        } => {
+            if audio || audio_device.is_some() {
+                let topo = topology::probe_topology()?;
+                let mic = audio::select_audio_input(&camera, audio_device.as_deref(), &topo)?;
+                media::capture_with_audio(&output, seconds, &camera, "CLI", &mic)
+            } else {
+                media::capture(&output, seconds, &camera, "CLI")
+            }
+        }
         Action::SelfTest { output, video } => {
             media::save(&output, u32::from(video), None, pattern())
         }
@@ -509,7 +526,7 @@ fn envelope(v: Result<Value>) -> Value {
     match v {
         Ok(data) => json!({"version":1,"ok":true,"data":data}),
         Err(code) => {
-            json!({"version":1,"ok":false,"error":code,"retry":match code{"approval_required"=>"obtain local permission before retrying","device_changed"=>"list devices again and request new local approval","control_unsupported"=>"inspect capabilities --camera <id> for supported controls","control_out_of_range"=>"pick a value within the reported min..max range","invalid_control_value"=>"provide a finite number","encode_timeout"=>"lower clip duration or check encoder load","bandwidth_exceeded"=>"raise --max-mbps, switch to mjpeg, or lower resolution/fps","no_common_format"=>"disable --match-format to let cameras vary independently","invalid_format"=>"use <id> or <id>:<W>x<H>@<fps>:<fmt>","revoked"=>"stop and consult the operator","exists"=>"choose a new path","permission_denied"=>"check local camera permissions","busy"=>"release the other camera owner","invalid_output"=>"check extension and parent directory",_=>"check source and dependencies, then list again"}})
+            json!({"version":1,"ok":false,"error":code,"retry":match code{"approval_required"=>"obtain local permission before retrying","audio_unavailable"=>"connect a paired mic or pass --audio-device <name>","device_changed"=>"list devices again and request new local approval","control_unsupported"=>"inspect capabilities --camera <id> for supported controls","control_out_of_range"=>"pick a value within the reported min..max range","invalid_control_value"=>"provide a finite number","encode_timeout"=>"lower clip duration or check encoder load","bandwidth_exceeded"=>"raise --max-mbps, switch to mjpeg, or lower resolution/fps","no_common_format"=>"disable --match-format to let cameras vary independently","invalid_format"=>"use <id> or <id>:<W>x<H>@<fps>:<fmt>","revoked"=>"stop and consult the operator","exists"=>"choose a new path","permission_denied"=>"check local camera permissions","busy"=>"release the other camera owner","invalid_output"=>"check extension and parent directory",_=>"check source and dependencies, then list again"}})
         }
     }
 }
