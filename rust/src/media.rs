@@ -94,10 +94,76 @@ pub fn capture(path: &Path, seconds: u32, id: &str, origin: &str) -> Result<Valu
     let op = if seconds == 0 {
         "Save PNG".to_string()
     } else {
-        format!("Record {seconds}s MP4")
+        format!("Record {seconds}s MP4 (silent)")
     };
     let mut lease = session::Lease::request(id, origin, &op)?;
     checked_save(path, seconds, Some(id), source(id)?, || lease.check())
+}
+pub fn capture_with_audio(
+    path: &Path,
+    seconds: u32,
+    id: &str,
+    origin: &str,
+    audio_device: &str,
+) -> Result<Value> {
+    preflight(path, seconds)?;
+    if seconds == 0 {
+        return Err("invalid_output");
+    }
+    let op = format!("Record {seconds}s MP4 WITH AUDIO ({audio_device})");
+    let mut lease = session::Lease::request(id, origin, &op)?;
+    let dir = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let tmp = tempfile::tempdir_in(dir).map_err(|_| "invalid_output")?;
+    let video_only = tmp.path().join("video-only.mp4");
+    let audio_wav = tmp.path().join("candidate-audio.wav");
+    let muxed = tmp.path().join("muxed.mp4");
+    let mut audio_child = audio::spawn_audio_capture(audio_device, seconds, tmp.path())?;
+    events::emit("audio_recording_started", json!({"device": audio_device}));
+    let save_res = checked_save(&video_only, seconds, Some(id), source(id)?, || lease.check());
+    if save_res.is_err() {
+        let _ = audio_child.kill();
+        let _ = audio_child.wait();
+        return save_res;
+    }
+    let mut meta = save_res?;
+    let audio_status = audio_child.wait().map_err(|_| "audio_unavailable")?;
+    if !audio_status.success() || !audio_wav.is_file() {
+        return Err("audio_unavailable");
+    }
+    lease.check()?;
+    events::emit("audio_muxing", json!({"device": audio_device}));
+    let mux_args = audio::build_mux_args("video-only.mp4", "candidate-audio.wav", "muxed.mp4");
+    let status = Command::new(health::tool("ffmpeg")?)
+        .current_dir(tmp.path())
+        .args(&mux_args)
+        .status()
+        .map_err(|_| "ffmpeg_missing")?;
+    if !status.success() || !muxed.is_file() {
+        return Err("encode");
+    }
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&muxed)
+        .and_then(|f| f.sync_all())
+        .map_err(|_| "write")?;
+    lease.check()?;
+    std::fs::hard_link(&muxed, path).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::AlreadyExists {
+            "exists"
+        } else {
+            "publish"
+        }
+    })?;
+    if let Some(obj) = meta.as_object_mut() {
+        obj.insert("path".into(), json!(path));
+        obj.insert("audio_device".into(), json!(audio_device));
+        obj.insert("audio_enabled".into(), json!(true));
+    }
+    events::emit("published", json!({"path": path, "audio_enabled": true}));
+    Ok(meta)
 }
 pub fn save(
     path: &Path,
