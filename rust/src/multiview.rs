@@ -432,7 +432,9 @@ pub fn capture_multiview(
     let mut lease = session::Lease::request_many(&ids, "CLI-MULTIVIEW", &op)?;
     let all_devices = devices()?;
     let start = Instant::now();
-    let captured: Vec<(usize, Image, u128)> = std::thread::scope(|scope| {
+    let barrier = std::sync::Barrier::new(specs.len());
+    let aborted = std::sync::atomic::AtomicBool::new(false);
+    let captured: Vec<(usize, Image, u128, u128)> = std::thread::scope(|scope| {
         let handles: Vec<_> = specs
             .iter()
             .zip(chosen_modes.iter())
@@ -440,41 +442,62 @@ pub fn capture_multiview(
             .map(|(idx, (spec, mode))| {
                 let d = unique(all_devices.iter().filter(|d| d.id.0 == spec.id).cloned());
                 let mode = mode.clone();
-                scope.spawn(move || -> Result<(usize, Image, u128)> {
-                    let d = d?;
-                    let cfg = StreamConfig {
-                        resolution: cameras::Resolution {
-                            width: mode.width,
-                            height: mode.height,
-                        },
-                        pixel_format: to_pixel_format(mode.pixel_format)?,
-                        framerate: mode.fps,
-                    };
-                    let cam = cameras::open(&d, cfg).map_err(backend)?;
-                    let read = |c: &cameras::Camera| {
-                        cameras::next_frame(c, Duration::from_secs(2)).map_err(backend)
-                    };
-                    let mut last = read(&cam)?;
-                    for _ in 0..8 {
-                        last = read(&cam)?;
-                        if let Ok(rgb) = cameras::to_rgb8(&last) {
-                            if !is_black(&rgb) {
-                                break;
+                let barrier = &barrier;
+                let aborted = &aborted;
+                scope.spawn(move || -> Result<(usize, Image, u128, u128)> {
+                    let open_result = (|| -> Result<cameras::Camera> {
+                        let d = d?;
+                        let cfg = StreamConfig {
+                            resolution: cameras::Resolution {
+                                width: mode.width,
+                                height: mode.height,
+                            },
+                            pixel_format: to_pixel_format(mode.pixel_format)?,
+                            framerate: mode.fps,
+                        };
+                        let cam = cameras::open(&d, cfg).map_err(backend)?;
+                        let read = |c: &cameras::Camera| {
+                            cameras::next_frame(c, Duration::from_secs(2)).map_err(backend)
+                        };
+                        let _ = read(&cam)?;
+                        for _ in 0..8 {
+                            let frame = read(&cam)?;
+                            if let Ok(rgb) = cameras::to_rgb8(&frame) {
+                                if !is_black(&rgb) {
+                                    break;
+                                }
                             }
                         }
+                        Ok(cam)
+                    })();
+                    let cam = match open_result {
+                        Ok(c) => c,
+                        Err(e) => {
+                            aborted.store(true, std::sync::atomic::Ordering::Release);
+                            barrier.wait();
+                            return Err(e);
+                        }
+                    };
+                    let warmup_ms = start.elapsed().as_millis();
+                    barrier.wait();
+                    if aborted.load(std::sync::atomic::Ordering::Acquire) {
+                        return Err("worker");
                     }
-                    let done_ms = start.elapsed().as_millis();
-                    let rgb = cameras::to_rgb8(&last).map_err(backend)?;
+                    // Common-t0 latch: grab the very next fresh frame from the warm stream.
+                    let latch = cameras::next_frame(&cam, Duration::from_secs(2)).map_err(backend)?;
+                    let latched_ms = start.elapsed().as_millis();
+                    let rgb = cameras::to_rgb8(&latch).map_err(backend)?;
                     Ok((
                         idx,
                         Image {
-                            w: last.width,
-                            h: last.height,
+                            w: latch.width,
+                            h: latch.height,
                             rgb,
-                            stamp: last.timestamp,
+                            stamp: latch.timestamp,
                             received: Instant::now(),
                         },
-                        done_ms,
+                        warmup_ms,
+                        latched_ms,
                     ))
                 })
             })
@@ -487,11 +510,12 @@ pub fn capture_multiview(
     })?;
     lease.check()?;
     let mut ordered = captured;
-    ordered.sort_by_key(|(idx, _, _)| *idx);
-    let min_ms = ordered.iter().map(|(_, _, t)| *t).min().unwrap_or(0);
-    let max_ms = ordered.iter().map(|(_, _, t)| *t).max().unwrap_or(0);
+    ordered.sort_by_key(|(idx, _, _, _)| *idx);
+    let warmup_ms = ordered.iter().map(|(_, _, w, _)| *w).max().unwrap_or(0);
+    let min_ms = ordered.iter().map(|(_, _, _, t)| *t).min().unwrap_or(0);
+    let max_ms = ordered.iter().map(|(_, _, _, t)| *t).max().unwrap_or(0);
     let skew_ms = max_ms.saturating_sub(min_ms);
-    let images: Vec<Image> = ordered.into_iter().map(|(_, im, _)| im).collect();
+    let images: Vec<Image> = ordered.into_iter().map(|(_, im, _, _)| im).collect();
     let stitched = stitch_horizontal(&images)?;
     let bytes = media::png(&stitched)?;
     media::verify(&bytes, &stitched)?;
@@ -520,8 +544,10 @@ pub fn capture_multiview(
         "width": stitched.w,
         "height": stitched.h,
         "tile_count": images.len(),
+        "warmup_ms": warmup_ms,
         "capture_ms": start.elapsed().as_millis(),
         "skew_ms": skew_ms,
+        "sync_mode": "barrier_latch",
         "black": is_black(&stitched.rgb),
         "plan": plan_val,
     }))
