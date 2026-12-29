@@ -52,6 +52,8 @@ enum Action {
         #[arg(long)]
         tree: bool,
     },
+    /// Inspect OS camera/microphone privacy policies, elevation, and allowed install scopes.
+    Policy,
     /// Manage persistent named vantage profiles (survive USB port moves via VID/PID).
     Vantage {
         #[command(subcommand)]
@@ -474,6 +476,7 @@ fn run(a: Action) -> Result<Value> {
         Action::Indicator => unreachable!(),
         Action::List => list(),
         Action::Topology { tree: _ } => topology::probe_topology(),
+        Action::Policy => Ok(external::policy_report()),
         Action::Vantage { op } => match op {
             VantageOp::Save {
                 name,

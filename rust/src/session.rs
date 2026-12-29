@@ -331,6 +331,10 @@ impl eframe::App for Prompt {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             return;
         }
+        // Keyboard-only AX: Escape always denies or stops the request immediately.
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            std::process::exit(0);
+        }
         ctx.request_repaint_after(Duration::from_millis(100));
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.heading(if self.active {

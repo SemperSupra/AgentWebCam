@@ -118,6 +118,18 @@ impl Server {
         )
     }
     #[tool(
+        description = "Inspect read-only OS camera/microphone privacy policies, elevation status, allowed install scopes, and active external camera users."
+    )]
+    async fn check_os_policies(&self) -> std::result::Result<CallToolResult, ErrorData> {
+        Ok(
+            tokio::task::spawn_blocking(|| {
+                CallToolResult::structured(envelope(Ok(external::policy_report())))
+            })
+            .await
+            .unwrap_or_else(|_| fail("worker")),
+        )
+    }
+    #[tool(
         description = "List all connected audio input/output endpoints (standalone and camera-paired) without opening a device."
     )]
     async fn list_audio_endpoints(&self) -> std::result::Result<CallToolResult, ErrorData> {
