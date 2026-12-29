@@ -6,6 +6,7 @@ mod health;
 mod lease_sm;
 mod media;
 mod multiview;
+mod naming;
 mod operator;
 mod server;
 mod session;
