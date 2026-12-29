@@ -26,6 +26,17 @@ fn lock(file: PathBuf) -> Result<File> {
     })?;
     Ok(f)
 }
+fn verify_device_match(
+    id: &str,
+    expected_name: &str,
+    list: impl Iterator<Item = (String, String)>,
+) -> Result<()> {
+    let (_, current_name) = unique(list.filter(|(dev_id, _)| dev_id == id))?;
+    if current_name != expected_name {
+        return Err("device_changed");
+    }
+    Ok(())
+}
 impl Lease {
     pub fn local() -> Result<Self> {
         let home = std::env::home_dir()
@@ -39,6 +50,7 @@ impl Lease {
     pub fn request(id: &str, origin: &str, operation: &str) -> Result<Self> {
         let mut lease = Self::local()?;
         let device = unique(devices()?.into_iter().filter(|d| d.id.0 == id))?;
+        let approved_name = device.name.clone();
         let exe = std::env::current_exe().map_err(|_| "indicator_unavailable")?;
         let mut child = Command::new(exe)
             .arg("indicator")
@@ -66,6 +78,11 @@ impl Lease {
             return Err("approval_required");
         }
         lease.check()?;
+        verify_device_match(
+            id,
+            &approved_name,
+            devices()?.into_iter().map(|d| (d.id.0, d.name)),
+        )?;
         Ok(lease)
     }
     pub fn check(&mut self) -> Result<()> {
@@ -180,5 +197,30 @@ mod tests {
         assert_eq!(lock(p.clone()).unwrap_err(), "busy");
         drop(a);
         assert!(lock(p).is_ok());
+    }
+    #[test]
+    fn device_reverification_fails_closed() {
+        let same = vec![("cam-1".into(), "Studio Cam".into())];
+        assert!(verify_device_match("cam-1", "Studio Cam", same.into_iter()).is_ok());
+
+        let swapped = vec![("cam-1".into(), "Other Cam".into())];
+        assert_eq!(
+            verify_device_match("cam-1", "Studio Cam", swapped.into_iter()),
+            Err("device_changed")
+        );
+
+        assert_eq!(
+            verify_device_match("cam-1", "Studio Cam", std::iter::empty()),
+            Err("unavailable")
+        );
+
+        let dup = vec![
+            ("cam-1".into(), "Studio Cam".into()),
+            ("cam-1".into(), "Studio Cam".into()),
+        ];
+        assert_eq!(
+            verify_device_match("cam-1", "Studio Cam", dup.into_iter()),
+            Err("ambiguous_id")
+        );
     }
 }

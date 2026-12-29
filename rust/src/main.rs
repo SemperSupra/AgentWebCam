@@ -203,7 +203,7 @@ fn envelope(v: Result<Value>) -> Value {
     match v {
         Ok(data) => json!({"version":1,"ok":true,"data":data}),
         Err(code) => {
-            json!({"version":1,"ok":false,"error":code,"retry":match code{"approval_required"=>"obtain local permission before retrying","revoked"=>"stop and consult the operator","exists"=>"choose a new path","permission_denied"=>"check local camera permissions","busy"=>"release the other camera owner","invalid_output"=>"check extension and parent directory",_=>"check source and dependencies, then list again"}})
+            json!({"version":1,"ok":false,"error":code,"retry":match code{"approval_required"=>"obtain local permission before retrying","device_changed"=>"list devices again and request new local approval","revoked"=>"stop and consult the operator","exists"=>"choose a new path","permission_denied"=>"check local camera permissions","busy"=>"release the other camera owner","invalid_output"=>"check extension and parent directory",_=>"check source and dependencies, then list again"}})
         }
     }
 }
